@@ -1,0 +1,1761 @@
+"use client";
+
+import {
+  AlertCircle,
+  ArrowUpDown,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Download,
+  ExternalLink,
+  Eye,
+  Film,
+  Filter,
+  Images,
+  Link2,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  TrendingUp,
+  X,
+  XCircle,
+} from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MetricCard } from "@/components/ui/MetricCard";
+import { ModalDrawer } from "@/components/ui/ModalDrawer";
+import { ProgressBar } from "@/components/ui/ProgressBar";
+import {
+  CopyLinkButton,
+  ReelLinkPills,
+  type DayReelLinkItem,
+} from "@/components/ui/ReelLinkPills";
+import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
+import type { DailyStatus, PageStatus, Story } from "@/lib/db/types";
+import {
+  extractReelShortCode,
+  formatCompact,
+  formatDateTimeShort,
+  formatNumber,
+  formatPct,
+  formatRelativeTime,
+} from "@/lib/format";
+import { addDaysToDateKey, formatHourLabel12h } from "@/lib/metrics/timezone";
+
+interface TrackerRow {
+  page_id: string;
+  city_name: string;
+  owner_label: string;
+  username: string | null;
+  account_status: PageStatus;
+  last_sync_at: string | null;
+  date: string;
+  stories_count: number;
+  reels_count: number;
+  story_min: number;
+  reel_min: number;
+  stories_short: number;
+  reels_short: number;
+  stories_done: boolean;
+  reels_done: boolean;
+  reel_views_that_day: number | null;
+  reels?: DayReelLinkItem[];
+  status: DailyStatus;
+  locked_at: string | null;
+  is_behind: boolean;
+  recent_7d: Array<{ date: string; status: DailyStatus | null }>;
+  cycle_reel_views: number | null;
+  cycle_views_gained: number | null;
+  cycle_reels_count: number;
+  cycle_completion_pct: number | null;
+  monthly_views_target: number | null;
+  target_progress_pct: number | null;
+  projected_cycle_views: number | null;
+}
+
+interface DailyTrackerData {
+  dateKey: string;
+  todayKey: string;
+  isToday: boolean;
+  timezone: string;
+  dailyCutoffHour?: number;
+  managerReviewTime?: string;
+  graceHours: number;
+  defaultStoryMin?: number;
+  defaultReelMin?: number;
+  dayWindow: {
+    startIso: string;
+    deadlineIso: string;
+    lockIso: string;
+    msUntilDeadline: number;
+    cutoffPassed?: boolean;
+  };
+  cycle: {
+    label: string;
+    startDateKey: string;
+    endDateKey: string;
+    elapsedDays: number;
+    totalDays: number;
+    fleetCycleReelViews: number | null;
+    fleetCycleViewsGained: number | null;
+  };
+  isAdmin: boolean;
+  counts: {
+    total: number;
+    complete: number;
+    partial: number;
+    missed: number;
+    incomplete: number;
+    storiesDone: number;
+    reelsDone: number;
+    totalStories: number;
+    totalStoriesTarget: number;
+    totalReels: number;
+    totalReelsTarget: number;
+  };
+  rows: TrackerRow[];
+}
+
+interface SyncJobState {
+  jobId: string | null;
+  status: "idle" | "running" | "completed" | "failed";
+  mode: "daily_live" | "full";
+  triggeredBy: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  lastSyncedAt: string | null;
+  elapsedMs: number;
+  durationMs: number | null;
+  totalPages: number;
+  completedPages: number;
+  succeeded: number;
+  failed: number;
+  storiesNewTotal: number;
+  reelsSnapshottedTotal: number;
+  activeCities: string[];
+  failures: Array<{ pageId: string; cityName: string; error: string }>;
+  warnings: Array<{ pageId: string; cityName: string; warning: string }>;
+  cooldownSeconds: number;
+  cooldownRemainingSeconds: number;
+  percent: number;
+}
+
+type StatusTab =
+  | "all"
+  | "behind"
+  | "complete"
+  | "partial"
+  | "missed"
+  | "incomplete"
+  | "stories_short"
+  | "reels_short";
+
+type SortField =
+  | "city_name"
+  | "stories_count"
+  | "reels_count"
+  | "status"
+  | "daily_work_pct"
+  | "cycle_reel_views";
+
+const STATUS_ORDER: Record<DailyStatus, number> = {
+  missed: 0,
+  partial: 1,
+  incomplete: 2,
+  complete: 3,
+};
+
+const ROW_EDGE_COLOR: Record<DailyStatus, string> = {
+  complete: "border-l-success",
+  partial: "border-l-warning",
+  missed: "border-l-danger",
+  incomplete: "border-l-incomplete",
+};
+
+function computeDailyWork(row: TrackerRow): {
+  pct: number | null;
+  done: number;
+  total: number;
+  last7Done: number;
+  last7Countable: number;
+} {
+  const total = row.story_min + row.reel_min;
+  const done =
+    Math.min(row.stories_count, row.story_min) +
+    Math.min(row.reels_count, row.reel_min);
+  const pct =
+    row.status === "incomplete"
+      ? null
+      : total > 0
+        ? Math.round((done / total) * 100)
+        : 100;
+
+  let last7Done = 0;
+  let last7Countable = 0;
+  for (const d of row.recent_7d ?? []) {
+    if (!d.status || d.status === "incomplete") continue;
+    last7Countable++;
+    if (d.status === "complete") last7Done++;
+  }
+
+  return { pct, done, total, last7Done, last7Countable };
+}
+
+function formatCountdown(ms: number): string {
+  if (ms <= 0) return "Passed";
+  const totalMins = Math.floor(ms / 60_000);
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  return `${hrs}h ${mins}m left`;
+}
+
+export default function DailyTrackerPage() {
+  const [selectedDate, setSelectedDate] = useState<string>("");
+  const [data, setData] = useState<DailyTrackerData | null>(null);
+  const [statusTab, setStatusTab] = useState<StatusTab>("all");
+  const [search, setSearch] = useState("");
+  const [ownerFilter, setOwnerFilter] = useState("");
+  const [selectedPageIds, setSelectedPageIds] = useState<string[]>([]);
+  const [pagePickerOpen, setPagePickerOpen] = useState(false);
+  const [pagePickerSearch, setPagePickerSearch] = useState("");
+  const [sortField, setSortField] = useState<SortField>("status");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [pageSize, setPageSize] = useState<number>(25);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [viewsMetricMode, setViewsMetricMode] = useState<"cycle" | "gained">(
+    "cycle"
+  );
+
+  const [backfillingId, setBackfillingId] = useState<string | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [fleetSync, setFleetSync] = useState<SyncJobState | null>(null);
+  const [syncBannerDismissedJobId, setSyncBannerDismissedJobId] = useState<string | null>(null);
+  const [syncCooldownNotice, setSyncCooldownNotice] = useState<string | null>(null);
+  const [startingFleetSync, setStartingFleetSync] = useState(false);
+  const prevSyncStatusRef = useRef<SyncJobState["status"] | null>(null);
+  const [drawerRow, setDrawerRow] = useState<TrackerRow | null>(null);
+  const [drawerItems, setDrawerItems] = useState<{
+    stories: Story[];
+    reels: Array<{
+      id: string;
+      posted_at: string;
+      permalink: string | null;
+      caption: string | null;
+      views: number | null;
+      reach: number | null;
+      likes: number | null;
+      comments: number | null;
+      shares: number | null;
+      saved: number | null;
+    }>;
+  } | null>(null);
+
+  const pickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setPagePickerOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const load = useCallback(async (date?: string) => {
+    const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+    const res = await fetch(`/api/daily-tracker${qs}`, { cache: "no-store" });
+    if (res.status === 401) {
+      window.location.href = "/login";
+      return;
+    }
+    if (!res.ok) return;
+    const d = (await res.json()) as Partial<DailyTrackerData>;
+    if (!d || !Array.isArray(d.rows)) return;
+    setData(d as DailyTrackerData);
+    if (!date && d.dateKey) setSelectedDate(d.dateKey);
+  }, []);
+
+  useEffect(() => {
+    load(selectedDate || undefined);
+  }, [selectedDate, load]);
+
+  const fetchFleetSyncStatus = useCallback(async (): Promise<SyncJobState | null> => {
+    try {
+      const res = await fetch("/api/sync-all", { cache: "no-store" });
+      if (!res.ok) return null;
+      const st = (await res.json()) as SyncJobState;
+      setFleetSync(st);
+      return st;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  // Load initial sync state on mount (auto-attaches if a sync is already running)
+  useEffect(() => {
+    void fetchFleetSyncStatus();
+  }, [fetchFleetSyncStatus]);
+
+  // Poll every 1s while a fleet sync is running; auto-reload tracker rows the moment it finishes
+  useEffect(() => {
+    const prev = prevSyncStatusRef.current;
+    const curr = fleetSync?.status ?? null;
+    prevSyncStatusRef.current = curr;
+
+    if (prev === "running" && (curr === "completed" || curr === "failed")) {
+      void load(selectedDate || undefined);
+    }
+
+    if (curr !== "running") return;
+    const id = setInterval(() => {
+      void fetchFleetSyncStatus();
+    }, 1000);
+    return () => clearInterval(id);
+  }, [fleetSync?.status, fetchFleetSyncStatus, load, selectedDate]);
+
+  const hasActiveCooldown = (fleetSync?.cooldownRemainingSeconds ?? 0) > 0;
+
+  // Tick down the visual 60s cooldown badge smoothly every second
+  useEffect(() => {
+    if (!hasActiveCooldown) return;
+    const id = setInterval(() => {
+      setFleetSync((prev) =>
+        prev && prev.cooldownRemainingSeconds > 0
+          ? {
+              ...prev,
+              cooldownRemainingSeconds: Math.max(
+                0,
+                prev.cooldownRemainingSeconds - 1
+              ),
+            }
+          : prev
+      );
+    }, 1000);
+    return () => clearInterval(id);
+  }, [hasActiveCooldown]);
+
+  const handleStartLiveSync = async (force = false) => {
+    setStartingFleetSync(true);
+    setSyncCooldownNotice(null);
+    setSyncBannerDismissedJobId(null);
+    try {
+      const res = await fetch("/api/sync-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "daily_live", force }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as SyncJobState & {
+        error?: string;
+        cooldownActive?: boolean;
+      };
+      if (res.status === 429 && payload.cooldownActive) {
+        setFleetSync(payload);
+        setSyncCooldownNotice(
+          payload.error ||
+            `Just synced — wait ${payload.cooldownRemainingSeconds}s or force refresh.`
+        );
+        return;
+      }
+      if (!res.ok) {
+        setSyncCooldownNotice(payload.error || "Unable to start live sync.");
+        return;
+      }
+      setFleetSync(payload);
+      // If 0 connected pages finished synchronously, refresh table right away
+      if (payload.status !== "running") {
+        await load(selectedDate || undefined);
+      }
+    } catch {
+      setSyncCooldownNotice("Network error starting live sync. Try again.");
+    } finally {
+      setStartingFleetSync(false);
+    }
+  };
+
+  // Reset pagination when filters change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusTab, search, ownerFilter, selectedPageIds, pageSize]);
+
+  const openDayDetail = async (row: TrackerRow) => {
+    setDrawerRow(row);
+    setDrawerItems(null);
+    const res = await fetch(
+      `/api/daily-tracker?date=${encodeURIComponent(row.date)}&detailPageId=${encodeURIComponent(row.page_id)}`
+    );
+    const d = await res.json();
+    setDrawerItems({ stories: d.stories || [], reels: d.reels || [] });
+  };
+
+  const handleBackfill = async (row: TrackerRow) => {
+    setBackfillingId(row.page_id);
+    try {
+      await fetch("/api/backfill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pageId: row.page_id, date: row.date }),
+      });
+      await load(selectedDate);
+    } finally {
+      setBackfillingId(null);
+    }
+  };
+
+  const handleSyncNow = async (row: TrackerRow) => {
+    setSyncingId(row.page_id);
+    try {
+      await fetch(`/api/pages/${row.page_id}/sync`, { method: "POST" });
+      await load(selectedDate);
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
+  const toggleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortField(field);
+      setSortDir(field === "city_name" || field === "status" ? "asc" : "desc");
+    }
+  };
+
+  const togglePageSelection = (pageId: string) => {
+    setSelectedPageIds((prev) =>
+      prev.includes(pageId)
+        ? prev.filter((id) => id !== pageId)
+        : [...prev, pageId]
+    );
+  };
+
+  const clearAllFilters = () => {
+    setStatusTab("all");
+    setSearch("");
+    setOwnerFilter("");
+    setSelectedPageIds([]);
+  };
+
+  const owners = useMemo(() => {
+    if (!data) return [];
+    const set = new Set<string>();
+    for (const r of data.rows) {
+      if (r.owner_label) set.add(r.owner_label);
+    }
+    return Array.from(set).sort();
+  }, [data]);
+
+  const pickerCandidates = useMemo(() => {
+    if (!data) return [];
+    const q = pagePickerSearch.trim().toLowerCase();
+    return data.rows.filter(
+      (r) =>
+        !q ||
+        r.city_name.toLowerCase().includes(q) ||
+        (r.username || "").toLowerCase().includes(q) ||
+        r.owner_label.toLowerCase().includes(q)
+    );
+  }, [data, pagePickerSearch]);
+
+  const filteredRows = useMemo(() => {
+    if (!data) return [];
+    const q = search.trim().toLowerCase();
+
+    const list = data.rows.filter((r) => {
+      if (selectedPageIds.length > 0 && !selectedPageIds.includes(r.page_id)) {
+        return false;
+      }
+      if (ownerFilter && r.owner_label !== ownerFilter) {
+        return false;
+      }
+      if (statusTab === "behind" && !r.is_behind) return false;
+      if (statusTab === "stories_short" && r.stories_done) return false;
+      if (statusTab === "reels_short" && r.reels_done) return false;
+      if (
+        ["complete", "partial", "missed", "incomplete"].includes(statusTab) &&
+        r.status !== statusTab
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        r.city_name.toLowerCase().includes(q) ||
+        (r.username || "").toLowerCase().includes(q) ||
+        r.owner_label.toLowerCase().includes(q)
+      );
+    });
+
+    const dir = sortDir === "asc" ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (sortField === "city_name") {
+        return a.city_name.localeCompare(b.city_name) * dir;
+      }
+      if (sortField === "status") {
+        const diff = STATUS_ORDER[a.status] - STATUS_ORDER[b.status];
+        if (diff !== 0) return diff * dir;
+        return a.city_name.localeCompare(b.city_name);
+      }
+      if (sortField === "stories_count") {
+        return (a.stories_count - b.stories_count) * dir;
+      }
+      if (sortField === "reels_count") {
+        return (a.reels_count - b.reels_count) * dir;
+      }
+      if (sortField === "daily_work_pct") {
+        return (
+          ((computeDailyWork(a).pct ?? -1) - (computeDailyWork(b).pct ?? -1)) *
+          dir
+        );
+      }
+      const va =
+        viewsMetricMode === "cycle"
+          ? (a.cycle_reel_views ?? -1)
+          : (a.cycle_views_gained ?? -1);
+      const vb =
+        viewsMetricMode === "cycle"
+          ? (b.cycle_reel_views ?? -1)
+          : (b.cycle_views_gained ?? -1);
+      return (va - vb) * dir;
+    });
+  }, [
+    data,
+    selectedPageIds,
+    ownerFilter,
+    statusTab,
+    search,
+    sortField,
+    sortDir,
+    viewsMetricMode,
+  ]);
+
+  // Scoped metrics reflecting currently filtered pages (super useful for 50+ pages!)
+  const scopedStats = useMemo(() => {
+    const complete = filteredRows.filter((r) => r.status === "complete").length;
+    const partial = filteredRows.filter((r) => r.status === "partial").length;
+    const missed = filteredRows.filter((r) => r.status === "missed").length;
+    const incomplete = filteredRows.filter(
+      (r) => r.status === "incomplete"
+    ).length;
+    const storiesPosted = filteredRows.reduce((s, r) => s + r.stories_count, 0);
+    const storiesTarget = filteredRows.reduce((s, r) => s + r.story_min, 0);
+    const reelsPosted = filteredRows.reduce((s, r) => s + r.reels_count, 0);
+    const reelsTarget = filteredRows.reduce((s, r) => s + r.reel_min, 0);
+
+    let cycleViewsSum = 0;
+    let hasCycleViews = false;
+    let gainedViewsSum = 0;
+    let hasGainedViews = false;
+    let totalCycleReels = 0;
+
+    for (const r of filteredRows) {
+      totalCycleReels += r.cycle_reels_count;
+      if (r.cycle_reel_views !== null) {
+        cycleViewsSum += r.cycle_reel_views;
+        hasCycleViews = true;
+      }
+      if (r.cycle_views_gained !== null) {
+        gainedViewsSum += r.cycle_views_gained;
+        hasGainedViews = true;
+      }
+    }
+
+    const avgPerReel =
+      hasCycleViews && totalCycleReels > 0
+        ? Math.round(cycleViewsSum / totalCycleReels)
+        : null;
+
+    return {
+      total: filteredRows.length,
+      complete,
+      partial,
+      missed,
+      incomplete,
+      storiesPosted,
+      storiesTarget,
+      reelsPosted,
+      reelsTarget,
+      cycleViews: hasCycleViews ? cycleViewsSum : null,
+      gainedViews: hasGainedViews ? gainedViewsSum : null,
+      totalCycleReels,
+      avgPerReel,
+    };
+  }, [filteredRows]);
+
+  const handleExportCsv = () => {
+    if (!data) return;
+    const maxReels = Math.max(
+      3,
+      ...filteredRows.map((r) => r.reels?.length ?? 0)
+    );
+    const reelHeaders = Array.from(
+      { length: maxReels },
+      (_, i) => `Reel ${i + 1} Link`
+    );
+    const headers = [
+      "Date",
+      "City Page",
+      "Username",
+      "Owner",
+      "Stories",
+      "Story Min",
+      "Reels",
+      "Reel Min",
+      "Status",
+      "Daily Work %",
+      ...reelHeaders,
+      `Monthly Reels (${data.cycle.label})`,
+      `Monthly Views (${data.cycle.label})`,
+    ];
+    const lines = filteredRows.map((r) => {
+      const work = computeDailyWork(r);
+      const reelUrls = Array.from(
+        { length: maxReels },
+        (_, i) => r.reels?.[i]?.permalink ?? ""
+      );
+      return [
+        r.date,
+        r.city_name,
+        r.username ? `@${r.username}` : "",
+        r.owner_label,
+        r.stories_count,
+        r.story_min,
+        r.reels_count,
+        r.reel_min,
+        r.status,
+        work.pct !== null ? `${work.pct}%` : "",
+        ...reelUrls,
+        r.cycle_reels_count,
+        r.cycle_reel_views ?? "",
+      ];
+    });
+    const csv = [headers, ...lines]
+      .map((row) =>
+        row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")
+      )
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `pagetracker-daily-${data.dateKey}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (!data) return <PageSkeleton />;
+
+  const totalPagesCount = Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const paginatedRows = filteredRows.slice(
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize
+  );
+
+  const hasFilters =
+    statusTab !== "all" ||
+    search.trim() !== "" ||
+    ownerFilter !== "" ||
+    selectedPageIds.length > 0;
+
+  const storiesPct =
+    scopedStats.storiesTarget > 0
+      ? Math.round((scopedStats.storiesPosted / scopedStats.storiesTarget) * 100)
+      : 0;
+  const reelsPct =
+    scopedStats.reelsTarget > 0
+      ? Math.round((scopedStats.reelsPosted / scopedStats.reelsTarget) * 100)
+      : 0;
+  const metPct =
+    scopedStats.total > 0
+      ? Math.round((scopedStats.complete / scopedStats.total) * 100)
+      : 0;
+
+  return (
+    <div className="space-y-4">
+      {/* 1. Header + Deadline Status + Date Controls */}
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-display text-lg font-semibold tracking-tight text-fg">
+              Daily Task Tracker
+            </h1>
+            {data.isToday ? (
+              data.dayWindow?.cutoffPassed ? (
+                <span className="glow-border glow-success inline-flex items-center gap-1.5 rounded-md border border-success-border bg-success-soft px-2 py-0.5 text-[11px] font-semibold text-success">
+                  <Lock className="h-3 w-3" />
+                  Cutoff Reached ({formatHourLabel12h(data.dailyCutoffHour ?? 22)}) &middot; Ready for{" "}
+                  {formatHourLabel12h(data.managerReviewTime ?? "22:30")} Check
+                </span>
+              ) : (
+                <span className="glow-border glow-1 inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] font-semibold text-fg-muted tabular-nums">
+                  <Clock className="h-3 w-3 text-primary-light" />
+                  Cutoff {formatHourLabel12h(data.dailyCutoffHour ?? 22)}
+                  {data.dayWindow?.msUntilDeadline !== undefined
+                    ? ` · ${formatCountdown(data.dayWindow.msUntilDeadline)}`
+                    : ""}
+                </span>
+              )
+            ) : (
+              <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] font-semibold text-fg-muted">
+                <Lock className="h-3 w-3 text-fg-subtle" />
+                Finalized Day Record
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            Daily checklist ({data.defaultStoryMin ?? 15} stories +{" "}
+            {data.defaultReelMin ?? 2}{" "}
+            {(data.defaultReelMin ?? 2) === 1 ? "reel" : "reels"} minimum) &middot; 12:00 AM &rarr;{" "}
+            <strong className="font-medium text-fg">
+              {formatHourLabel12h(data.dailyCutoffHour ?? 22)}
+            </strong>{" "}
+            <strong className="font-medium text-fg">
+              {data.timezone === "Asia/Kolkata" ? "IST (Asia/Kolkata)" : data.timezone}
+            </strong>{" "}
+            &middot; Manager review at{" "}
+            <strong className="font-medium text-fg">
+              {formatHourLabel12h(data.managerReviewTime ?? "22:30")}
+            </strong>
+            {data.cycle?.label ? (
+              <>
+                {" "}
+                &middot; Cycle{" "}
+                <strong className="font-medium text-fg">
+                  {data.cycle.label}
+                </strong>
+              </>
+            ) : null}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {data.isAdmin && (
+            <button
+              type="button"
+              disabled={startingFleetSync || fleetSync?.status === "running"}
+              onClick={() => handleStartLiveSync(false)}
+              title={
+                fleetSync?.lastSyncedAt
+                  ? `Last synced ${formatRelativeTime(fleetSync.lastSyncedAt)} · Pulls live stories, new reels, and fresh views across all connected pages`
+                  : "Pull live stories, new reels, and fresh views across all connected pages"
+              }
+              className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  startingFleetSync || fleetSync?.status === "running"
+                    ? "animate-spin"
+                    : ""
+                }`}
+              />
+              {fleetSync?.status === "running"
+                ? `Syncing ${fleetSync.completedPages}/${fleetSync.totalPages || "..."}`
+                : startingFleetSync
+                  ? "Starting..."
+                  : fleetSync && fleetSync.cooldownRemainingSeconds > 0
+                    ? `Sync Live (${fleetSync.cooldownRemainingSeconds}s)`
+                    : "Sync Live Updates"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, -1))}
+            className="btn-secondary-dark rounded-lg p-1.5"
+            aria-label="Previous day"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <input
+            type="date"
+            max={data.todayKey}
+            value={data.dateKey}
+            onChange={(e) => setSelectedDate(e.target.value)}
+            className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-semibold tabular-nums"
+          />
+          <button
+            type="button"
+            disabled={data.isToday}
+            onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, 1))}
+            className="btn-secondary-dark rounded-lg p-1.5"
+            aria-label="Next day"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+          {!data.isToday && (
+            <button
+              type="button"
+              onClick={() => setSelectedDate(data.todayKey)}
+              className="rounded-lg border border-primary-border bg-primary-soft px-2.5 py-1.5 text-xs font-semibold text-primary-light transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
+            >
+              Jump to Today
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            title="Export daily checklist with saved live Reel links"
+            className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+          >
+            <Download className="h-3.5 w-3.5" />
+            CSV
+          </button>
+        </div>
+      </div>
+
+      {/* Live On-Demand Sync Progress / Result Banner */}
+      {fleetSync?.status === "running" && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="glow-border glow-2 rounded-xl border border-primary-border bg-primary-soft px-4 py-3 text-fg"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span className="relative flex h-2.5 w-2.5 shrink-0">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary-light opacity-75" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-primary" />
+              </span>
+              <div className="text-xs text-fg">
+                <span className="font-semibold text-fg">
+                  Fetching live Instagram updates
+                </span>{" "}
+                <span className="tabular-nums text-fg-muted">
+                  &middot; {fleetSync.completedPages} / {fleetSync.totalPages}{" "}
+                  {fleetSync.totalPages === 1 ? "page" : "pages"} &middot;{" "}
+                  {Math.max(1, Math.round(fleetSync.elapsedMs / 1000))}s elapsed
+                </span>
+                {fleetSync.activeCities.length > 0 && (
+                  <span className="ml-1.5 hidden text-fg-muted sm:inline">
+                    &middot; Active:{" "}
+                    {fleetSync.activeCities.slice(0, 4).join(", ")}
+                    {fleetSync.activeCities.length > 4
+                      ? ` +${fleetSync.activeCities.length - 4}`
+                      : ""}
+                  </span>
+                )}
+              </div>
+            </div>
+            <span className="text-xs font-bold tabular-nums text-primary-light">
+              {fleetSync.percent}%
+            </span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
+            <div
+              className="h-full rounded-full bg-primary transition-all duration-300"
+              style={{ width: `${Math.max(6, fleetSync.percent)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {syncCooldownNotice && fleetSync?.status !== "running" && (
+        <div className="glow-border glow-warning flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-soft px-3.5 py-2.5 text-xs text-warning">
+          <div className="flex items-center gap-2">
+            <Clock className="h-3.5 w-3.5 shrink-0 text-warning" />
+            <span>{syncCooldownNotice}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleStartLiveSync(true)}
+              className="btn-secondary-dark rounded-md px-2.5 py-1 text-[11px] font-semibold"
+            >
+              Force Sync Now
+            </button>
+            <button
+              type="button"
+              onClick={() => setSyncCooldownNotice(null)}
+              aria-label="Dismiss notice"
+              className="text-fg-muted transition-colors duration-150 hover:text-fg"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {fleetSync &&
+        (fleetSync.status === "completed" || fleetSync.status === "failed") &&
+        fleetSync.jobId &&
+        syncBannerDismissedJobId !== fleetSync.jobId && (
+          <div
+            role="status"
+            className={`glow-border flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+              fleetSync.failed > 0
+                ? "glow-warning border-warning-border bg-warning-soft text-warning"
+                : "glow-success border-success-border bg-success-soft text-success"
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {fleetSync.failed > 0 ? (
+                <AlertCircle className="h-4 w-4 shrink-0 text-warning" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
+              )}
+              <span className="font-semibold">
+                {fleetSync.totalPages === 0
+                  ? "No active connected Instagram pages to sync."
+                  : `Live sync complete in ${((fleetSync.durationMs ?? 0) / 1000).toFixed(1)}s`}
+              </span>
+              {fleetSync.totalPages > 0 && (
+                <span className="tabular-nums opacity-90">
+                  &middot; {fleetSync.succeeded}/{fleetSync.totalPages} pages
+                  synced
+                  {fleetSync.storiesNewTotal > 0
+                    ? ` · +${fleetSync.storiesNewTotal} new stories`
+                    : ""}
+                  {fleetSync.reelsSnapshottedTotal > 0
+                    ? ` · ${fleetSync.reelsSnapshottedTotal} reel views refreshed`
+                    : ""}
+                  {fleetSync.failed > 0 ? ` · ${fleetSync.failed} failed` : ""}
+                </span>
+              )}
+              {fleetSync.failures.length > 0 && (
+                <span className="text-[11px] text-danger">
+                  ({fleetSync.failures[0].cityName}: {fleetSync.failures[0].error})
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncBannerDismissedJobId(fleetSync.jobId)}
+              aria-label="Dismiss sync summary"
+              className="rounded p-0.5 text-fg-muted transition-colors duration-150 hover:text-fg"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+      {/* Subtle freshness indicator when idle */}
+      {fleetSync?.status !== "running" && fleetSync?.lastSyncedAt && (
+        <div className="flex items-center justify-between text-[11px] text-fg-muted px-0.5">
+          <span>
+            Last live sync:{" "}
+            <strong className="font-medium text-fg">
+              {formatRelativeTime(fleetSync.lastSyncedAt)}
+            </strong>{" "}
+            &middot; Automatic safety sync runs twice daily (12:01 PM &amp; 10:01 PM IST)
+          </span>
+        </div>
+      )}
+
+      {/* 2. Compact 5-Card Scoped Daily Summary Strip */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+        <MetricCard
+          label="Met Deadline"
+          value={`${scopedStats.complete}/${scopedStats.total}`}
+          badge={`${metPct}%`}
+          subtext={
+            scopedStats.incomplete > 0
+              ? `${scopedStats.incomplete} sync incomplete (excl.)`
+              : "Both daily tasks done"
+          }
+          tone="success"
+          icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+        />
+        <MetricCard
+          label="Missed / Short"
+          value={scopedStats.missed + scopedStats.partial}
+          subtext={`${scopedStats.partial} partial · ${scopedStats.missed} missed`}
+          tone={
+            scopedStats.missed > 0
+              ? "danger"
+              : scopedStats.partial > 0
+                ? "warning"
+                : "success"
+          }
+          icon={<AlertCircle className="h-3.5 w-3.5" />}
+        />
+        <MetricCard
+          label="Story Tasks"
+          value={`${scopedStats.storiesPosted}/${scopedStats.storiesTarget}`}
+          badge={`${storiesPct}%`}
+          subtext={`${filteredRows.filter((r) => r.stories_done).length}/${scopedStats.total} pages hit story min`}
+          tone="accent"
+          icon={<Images className="h-3.5 w-3.5" />}
+        />
+        <MetricCard
+          label="Reel Tasks"
+          value={`${scopedStats.reelsPosted}/${scopedStats.reelsTarget}`}
+          badge={`${reelsPct}%`}
+          subtext={`${filteredRows.filter((r) => r.reels_done).length}/${scopedStats.total} pages hit reel min`}
+          tone="accent"
+          icon={<Film className="h-3.5 w-3.5" />}
+        />
+        <MetricCard
+          label="Monthly Views"
+          value={formatCompact(scopedStats.cycleViews)}
+          badge={data.cycle.label}
+          subtext={
+            scopedStats.cycleViews !== null
+              ? `${formatNumber(scopedStats.totalCycleReels)} reels · ${formatCompact(scopedStats.avgPerReel)}/reel`
+              : "No insight view data yet"
+          }
+          tone="accent"
+          icon={<TrendingUp className="h-3.5 w-3.5" />}
+        />
+      </div>
+
+      {/* 3. Scalable 50+ Pages Filter & Search Toolbar */}
+      <div className="card-panel p-3 space-y-2.5">
+        {/* Top row: Search + Multi-Page Picker + Owner Filter + Views Mode + Reset */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search city page, @username, or owner (scales to 50+ pages)..."
+              className="input-dark w-full rounded-lg py-1.5 pl-8 pr-3 text-xs"
+            />
+          </div>
+
+          {/* Multi-Page Picker Dropdown */}
+          <div className="relative" ref={pickerRef}>
+            <button
+              type="button"
+              onClick={() => setPagePickerOpen((o) => !o)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
+                selectedPageIds.length > 0
+                  ? "border border-primary-border bg-primary-soft text-primary-light hover:bg-surface-3"
+                  : "btn-secondary-dark"
+              }`}
+            >
+              <Filter className="h-3.5 w-3.5" />
+              {selectedPageIds.length > 0
+                ? `Selected Pages (${selectedPageIds.length})`
+                : `Select Specific Pages`}
+              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+            </button>
+
+            {pagePickerOpen && (
+              <div className="popover-surface absolute right-0 z-30 mt-1.5 w-72 rounded-lg">
+                <div className="border-b border-border p-2">
+                  <input
+                    type="text"
+                    value={pagePickerSearch}
+                    onChange={(e) => setPagePickerSearch(e.target.value)}
+                    placeholder="Find pages to isolate..."
+                    className="input-dark w-full rounded-md px-2.5 py-1 text-xs"
+                  />
+                  <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedPageIds(pickerCandidates.map((r) => r.page_id))
+                      }
+                      className="font-medium text-primary-light transition-colors duration-150 hover:text-fg hover:underline"
+                    >
+                      Select matching ({pickerCandidates.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPageIds([])}
+                      className="text-fg-muted transition-colors duration-150 hover:text-fg"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-60 overflow-y-auto p-1.5 space-y-0.5">
+                  {pickerCandidates.map((r) => {
+                    const checked = selectedPageIds.includes(r.page_id);
+                    return (
+                      <label
+                        key={r.page_id}
+                        className={`flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs transition-colors duration-150 ${
+                          checked
+                            ? "bg-primary-soft text-fg"
+                            : "text-fg-muted hover:bg-surface-3 hover:text-fg"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePageSelection(r.page_id)}
+                            className="h-3.5 w-3.5 rounded border-border-strong accent-primary"
+                          />
+                          <span className="truncate font-medium">
+                            {r.city_name}
+                          </span>
+                        </span>
+                        <span className="text-[10.5px] text-fg-subtle truncate max-w-[90px]">
+                          {r.username ? `@${r.username}` : ""}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Owner Filter */}
+          <select
+            value={ownerFilter}
+            onChange={(e) => setOwnerFilter(e.target.value)}
+            className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium"
+          >
+            <option value="">All Owners ({owners.length})</option>
+            {owners.map((owner) => (
+              <option key={owner} value={owner}>
+                {owner}
+              </option>
+            ))}
+          </select>
+
+          {/* Monthly Views Scope Indicator */}
+          <span
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-[11px] font-medium text-fg-muted"
+            title="Views are tracked monthly across all reels published in this month"
+          >
+            <TrendingUp className="h-3 w-3 text-primary" />
+            Views: Monthly ({data.cycle.label})
+          </span>
+
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-primary-light transition-colors duration-150 hover:bg-primary-soft hover:text-fg"
+            >
+              <X className="h-3.5 w-3.5" /> Reset
+            </button>
+          )}
+        </div>
+
+        {/* Second row: Quick Status & Task Gap Filter Chips */}
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
+          {(
+            [
+              { id: "all" as const, label: `All (${data.counts.total})` },
+              {
+                id: "behind" as const,
+                label: `Action Needed (${data.counts.partial + data.counts.missed})`,
+              },
+              {
+                id: "complete" as const,
+                label: `Met Deadline (${data.counts.complete})`,
+              },
+              {
+                id: "partial" as const,
+                label: `Partial (${data.counts.partial})`,
+              },
+              {
+                id: "missed" as const,
+                label: `Missed (${data.counts.missed})`,
+              },
+              {
+                id: "stories_short" as const,
+                label: `Stories Short (${data.counts.total - data.counts.storiesDone})`,
+              },
+              {
+                id: "reels_short" as const,
+                label: `Reels Short (${data.counts.total - data.counts.reelsDone})`,
+              },
+              {
+                id: "incomplete" as const,
+                label: `Sync Incomplete (${data.counts.incomplete})`,
+              },
+            ]
+          ).map((chip) => {
+            const active = statusTab === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setStatusTab(chip.id)}
+                className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium ${
+                  active ? "chip-filter-active" : "chip-filter"
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Selected pages tag strip when isolating particular pages */}
+        {selectedPageIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
+            <span className="text-[11px] font-semibold text-fg-muted">
+              Filtered Pages:
+            </span>
+            {selectedPageIds.map((pid) => {
+              const row = data.rows.find((r) => r.page_id === pid);
+              if (!row) return null;
+              return (
+                <span
+                  key={pid}
+                  className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary-light"
+                >
+                  {row.city_name}
+                  <button
+                    type="button"
+                    onClick={() => togglePageSelection(pid)}
+                    className="transition-colors duration-150 hover:text-fg"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 4. Perfectly Defined Daily Compliance Matrix */}
+      <div className="card-surface overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2 px-4 py-2.5">
+          <div className="text-xs font-semibold text-fg">
+            Daily Compliance Grid &mdash;{" "}
+            <span className="font-normal text-fg-muted">
+              Showing {paginatedRows.length} of {filteredRows.length} page
+              {filteredRows.length === 1 ? "" : "s"} for {data.dateKey}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] text-fg-muted">
+            <span>Rows per page:</span>
+            <select
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value))}
+              className="input-dark rounded px-1.5 py-0.5 text-[11px] font-medium"
+            >
+              <option value={15}>15</option>
+              <option value={25}>25</option>
+              <option value={50}>50</option>
+              <option value={100}>100</option>
+            </select>
+          </div>
+        </div>
+
+        {paginatedRows.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              icon={<Filter className="h-4 w-4" />}
+              title="No pages match your current filter"
+              description="Clear one or more filters above to view all tracked Instagram pages."
+              action={
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="rounded-lg border border-primary bg-primary-strong px-3 py-1.5 text-xs font-semibold text-on-accent transition-colors duration-150 hover:bg-primary"
+                >
+                  Reset Filters
+                </button>
+              }
+            />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[960px] table-fixed border-collapse text-left text-xs">
+              <colgroup>
+                <col className="w-[17.5%]" />
+                <col className="w-[11%]" />
+                <col className="w-[8.5%]" />
+                <col className="w-[19.5%]" />
+                <col className="w-[13%]" />
+                <col className="w-[11.5%]" />
+                <col className="w-[10.5%]" />
+                <col className="w-[8.5%]" />
+              </colgroup>
+              <thead className="sticky top-0 z-10 bg-surface-2">
+                <tr className="border-b border-border text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+                  <th className="border-r border-border px-3 py-2.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("city_name")}
+                      className="inline-flex items-center gap-1 transition-colors duration-150 hover:text-fg"
+                    >
+                      Instagram Page
+                      <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
+                  <th className="border-r border-border px-2.5 py-2.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("stories_count")}
+                      className="inline-flex items-center gap-1 transition-colors duration-150 hover:text-fg"
+                    >
+                      Stories
+                      <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
+                  <th className="border-r border-border px-2.5 py-2.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("reels_count")}
+                      className="inline-flex items-center gap-1 transition-colors duration-150 hover:text-fg"
+                    >
+                      Reels
+                      <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
+                  <th className="border-r border-border px-2.5 py-2.5 whitespace-nowrap">
+                    <span className="inline-flex items-center gap-1">
+                      <Link2 className="h-3 w-3 text-primary" />
+                      Reel Links (Live)
+                    </span>
+                  </th>
+                  <th className="border-r border-border px-2.5 py-2.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("status")}
+                      className="inline-flex items-center gap-1 transition-colors duration-150 hover:text-fg"
+                    >
+                      Verdict
+                      <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
+                  <th className="border-r border-border px-2.5 py-2.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("daily_work_pct")}
+                      className="inline-flex items-center gap-1 transition-colors duration-150 hover:text-fg"
+                    >
+                      Daily Work %
+                      <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
+                  <th className="border-r border-border px-2.5 py-2.5 text-right whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("cycle_reel_views")}
+                      className="inline-flex items-center justify-end gap-1 transition-colors duration-150 hover:text-fg"
+                    >
+                      {viewsMetricMode === "cycle"
+                        ? "Mo. Views"
+                        : "Gained"}
+                      <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
+                  <th className="px-2 py-2.5 text-right whitespace-nowrap">
+                    Log
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border bg-surface">
+                {paginatedRows.map((row) => {
+                  const monthlyVal =
+                    viewsMetricMode === "cycle"
+                      ? row.cycle_reel_views
+                      : row.cycle_views_gained;
+
+                  return (
+                    <tr
+                      key={row.page_id}
+                      className={`border-l-[3px] transition-colors duration-150 hover:bg-surface-3 ${ROW_EDGE_COLOR[row.status]}`}
+                    >
+                      {/* Col 1: Page identity */}
+                      <td className="border-r border-border px-3 py-2.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Link
+                            href={`/pages/${row.page_id}`}
+                            className="truncate font-semibold text-fg transition-colors duration-150 hover:text-primary-light"
+                          >
+                            {row.city_name}
+                          </Link>
+                          {row.locked_at ? (
+                            <span title="Locked permanent record" className="shrink-0">
+                              <Lock className="h-3 w-3 text-fg-subtle" />
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="truncate text-[10.5px] text-fg-muted">
+                          {row.username ? `@${row.username}` : "Unconnected"}
+                          {row.owner_label ? ` · ${row.owner_label}` : ""}
+                        </div>
+                      </td>
+
+                      {/* Col 2: Story Task */}
+                      <td className="border-r border-border px-2.5 py-2.5">
+                        <div className="mb-1 flex items-center justify-between gap-1">
+                          <span className="font-semibold tabular-nums text-fg">
+                            {row.stories_count}/{row.story_min}
+                          </span>
+                          {row.status === "incomplete" ? (
+                            <span className="text-[10px] font-medium text-incomplete">
+                              Sync
+                            </span>
+                          ) : row.stories_done ? (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-success">
+                              <Check className="h-2.5 w-2.5" /> Done
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-semibold tabular-nums text-danger">
+                              -{row.stories_short}
+                            </span>
+                          )}
+                        </div>
+                        <ProgressBar
+                          current={row.stories_count}
+                          target={row.story_min}
+                          showFraction={false}
+                          tone={row.status === "incomplete" ? "neutral" : "accent"}
+                        />
+                      </td>
+
+                      {/* Col 3: Reel Task */}
+                      <td className="border-r border-border px-2.5 py-2.5 whitespace-nowrap">
+                        {row.status === "incomplete" ? (
+                          <span className="glow-chip-incomplete inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-incomplete-border bg-incomplete-soft px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-incomplete">
+                            {row.reels_count}/{row.reel_min} · ?
+                          </span>
+                        ) : row.reels_done ? (
+                          <span className="glow-chip-success inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-success-border bg-success-soft px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-success">
+                            <Check className="h-3 w-3 shrink-0 text-success" />
+                            {row.reels_count}/{row.reel_min}
+                          </span>
+                        ) : (
+                          <span className="glow-chip-danger inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-danger-border bg-danger-soft px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-danger">
+                            <XCircle className="h-3 w-3 shrink-0 text-danger" />
+                            {row.reels_count}/{row.reel_min}
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Col 4: Saved Live Short Reel Links (1, 2, 3+ per day) */}
+                      <td className="border-r border-border px-2.5 py-2">
+                        <ReelLinkPills
+                          reels={row.reels ?? []}
+                          variant="column"
+                          timezone={data.timezone}
+                        />
+                      </td>
+
+                      {/* Col 5: Clear Deadline Verdict */}
+                      <td className="border-r border-border px-2.5 py-2.5">
+                        {row.status === "complete" && (
+                          <div>
+                            <span className="glow-chip-success inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-success-border bg-success-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-success">
+                              <CheckCircle2 className="h-3 w-3 shrink-0 text-success" />
+                              Met Deadline
+                            </span>
+                            <div className="mt-0.5 truncate text-[10px] text-success">
+                              All tasks done
+                            </div>
+                          </div>
+                        )}
+                        {row.status === "partial" && (
+                          <div>
+                            <span className="glow-chip-warning inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-warning-border bg-warning-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-warning">
+                              <Clock className="h-3 w-3 shrink-0 text-warning" />
+                              {data.isToday ? "Behind" : "Short"}
+                            </span>
+                            <div className="mt-0.5 truncate text-[10px] font-medium text-warning tabular-nums">
+                              {[
+                                row.stories_short > 0
+                                  ? `-${row.stories_short}s`
+                                  : null,
+                                row.reels_short > 0
+                                  ? `-${row.reels_short}r`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </div>
+                          </div>
+                        )}
+                        {row.status === "missed" && (
+                          <div>
+                            <span className="glow-chip-danger inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-danger-border bg-danger-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-danger">
+                              <XCircle className="h-3 w-3 shrink-0 text-danger" />
+                              {data.isToday ? "Nothing" : "Missed"}
+                            </span>
+                            <div className="mt-0.5 truncate text-[10px] font-medium text-danger tabular-nums">
+                              -{row.story_min}s · -{row.reel_min}r
+                            </div>
+                          </div>
+                        )}
+                        {row.status === "incomplete" && (
+                          <div>
+                            <span className="glow-chip-incomplete inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-incomplete-border bg-incomplete-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-incomplete">
+                              Incomplete
+                            </span>
+                            <div className="mt-0.5 truncate text-[10px] text-incomplete">
+                              Excluded
+                            </div>
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Col 6: Daily Work % & Numeric Breakdown (no color boxes) */}
+                      <td className="border-r border-border px-2.5 py-2.5">
+                        {(() => {
+                          const work = computeDailyWork(row);
+                          const pctCls =
+                            work.pct === null
+                              ? "text-incomplete"
+                              : work.pct === 100
+                                ? "text-success"
+                                : work.pct === 0
+                                  ? "text-danger"
+                                  : "text-warning";
+                          return (
+                            <div>
+                              <div className="flex items-baseline justify-between gap-1">
+                                <span
+                                  className={`font-display text-[12.5px] font-bold tabular-nums ${pctCls}`}
+                                >
+                                  {work.pct !== null ? `${work.pct}%` : "—"}
+                                </span>
+                                <span className="text-[10.5px] font-medium tabular-nums text-fg-muted">
+                                  {work.done}/{work.total}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 truncate text-[10px] tabular-nums text-fg-subtle">
+                                7d {work.last7Done}/{work.last7Countable} ·{" "}
+                                {formatPct(row.cycle_completion_pct)}
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </td>
+
+                      {/* Col 7: Monthly Views (dedicated views column!) */}
+                      <td className="border-r border-border px-2.5 py-2.5 text-right">
+                        <div className="font-bold tabular-nums text-fg">
+                          {formatCompact(monthlyVal)}
+                        </div>
+                        {row.monthly_views_target ? (
+                          <div className="mt-0.5 truncate text-[10px] font-medium tabular-nums text-primary-light">
+                            {formatPct(row.target_progress_pct)} goal
+                          </div>
+                        ) : (
+                          <div className="mt-0.5 truncate text-[10px] tabular-nums text-fg-subtle">
+                            {row.cycle_reels_count} reels
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Col 8: Inspect & Quick Actions */}
+                      <td className="px-2 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openDayDetail(row)}
+                            title="Inspect full story & reel timeline"
+                            className="btn-secondary-dark inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-semibold"
+                          >
+                            <Eye className="h-3 w-3" />
+                            Log
+                          </button>
+                          {data.isAdmin && data.isToday && (
+                            <button
+                              type="button"
+                              disabled={syncingId === row.page_id}
+                              onClick={() => handleSyncNow(row)}
+                              title="Sync this page now"
+                              className="btn-secondary-dark rounded-md p-1"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${syncingId === row.page_id ? "animate-spin" : ""}`}
+                              />
+                            </button>
+                          )}
+                          {data.isAdmin && !data.isToday && (
+                            <button
+                              type="button"
+                              disabled={backfillingId === row.page_id}
+                              onClick={() => handleBackfill(row)}
+                              title="Admin Backfill this day"
+                              className="btn-secondary-dark rounded-md p-1"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Pagination footer for 50+ page fleets */}
+        {filteredRows.length > pageSize && (
+          <div className="flex items-center justify-between border-t border-border bg-surface-2 px-4 py-2 text-xs text-fg-muted">
+            <span>
+              Page <strong className="text-fg">{currentPage}</strong> of{" "}
+              <strong className="text-fg">{totalPagesCount}</strong> ({filteredRows.length} total)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => p - 1)}
+                className="btn-secondary-dark rounded-md px-2.5 py-1 text-xs font-medium"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={currentPage >= totalPagesCount}
+                onClick={() => setCurrentPage((p) => p + 1)}
+                className="btn-secondary-dark rounded-md px-2.5 py-1 text-xs font-medium"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 5. Day Activity Instant Log Slide-Over Drawer (Every Story & Reel Timestamp) */}
+      <ModalDrawer
+        open={Boolean(drawerRow)}
+        onClose={() => setDrawerRow(null)}
+        title={drawerRow ? `${drawerRow.city_name} — ${drawerRow.date}` : ""}
+        subtitle={
+          drawerRow
+            ? `${drawerRow.stories_count}/${drawerRow.story_min} stories · ${drawerRow.reels_count}/${drawerRow.reel_min} reels · Monthly views: ${formatCompact(drawerRow.cycle_reel_views)}`
+            : undefined
+        }
+      >
+        {!drawerItems ? (
+          <div className="py-10 text-center text-xs text-fg-muted">
+            Loading captured story &amp; reel timeline...
+          </div>
+        ) : (
+          <div className="space-y-5">
+            {/* Quick verdict banner */}
+            {drawerRow && (
+              <div
+                className={`glow-border flex items-center justify-between rounded-lg border border-border bg-surface px-3.5 py-2.5 text-xs ${
+                  drawerRow.status === "complete"
+                    ? "glow-success"
+                    : drawerRow.status === "partial"
+                      ? "glow-warning"
+                      : drawerRow.status === "missed"
+                        ? "glow-danger"
+                        : "glow-incomplete"
+                }`}
+              >
+                <div>
+                  <span className="font-semibold text-fg">
+                    {drawerRow.status === "complete"
+                      ? "Deadline Met"
+                      : drawerRow.status === "partial"
+                        ? "Partial — Short of Target"
+                        : drawerRow.status === "missed"
+                          ? "Missed Daily Minimum"
+                          : "Sync Incomplete (Excluded)"}
+                  </span>
+                  <div className="text-[11px] text-fg-muted">
+                    Owner: {drawerRow.owner_label || "Unassigned"} &middot;{" "}
+                    {drawerRow.username ? `@${drawerRow.username}` : "Unconnected"}
+                  </div>
+                </div>
+                <Link
+                  href={`/pages/${drawerRow.page_id}`}
+                  className="rounded-md border border-primary bg-primary-strong px-2.5 py-1 text-[11px] font-semibold text-on-accent transition-colors duration-150 hover:bg-primary"
+                >
+                  Full Page &rarr;
+                </Link>
+              </div>
+            )}
+
+            {/* Reels published that day */}
+            <div>
+              <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-fg-subtle">
+                Reels Posted ({drawerItems.reels.length})
+              </h3>
+              {drawerItems.reels.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border-strong p-4 text-center text-xs text-fg-muted">
+                  No reels published on {drawerRow?.date}.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {drawerItems.reels.map((r, idx) => (
+                    <div
+                      key={r.id}
+                      className="glow-border glow-1 rounded-lg border border-border bg-surface p-3 text-xs space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded border border-primary-border bg-primary-soft px-1.5 py-0.5 text-[10px] font-bold text-primary-light">
+                            Reel #{idx + 1}
+                          </span>
+                          <span className="font-semibold text-fg">
+                            {formatDateTimeShort(r.posted_at, data.timezone)}
+                          </span>
+                        </div>
+                        {r.permalink && (
+                          <div className="flex items-center gap-1.5">
+                            <a
+                              href={r.permalink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 font-mono text-[10.5px] font-semibold text-primary-light transition-colors duration-150 hover:bg-primary-strong hover:text-on-accent"
+                            >
+                              reel/{extractReelShortCode(r.permalink, r.id)}
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                            <CopyLinkButton url={r.permalink} />
+                          </div>
+                        )}
+                      </div>
+                      <p className="text-fg-muted">{r.caption || "(No caption)"}</p>
+                      <div className="grid grid-cols-3 gap-2 rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[11px] tabular-nums text-fg-muted">
+                        <span>
+                          Views: <strong className="text-fg">{formatNumber(r.views)}</strong>
+                        </span>
+                        <span>
+                          Reach: <strong className="text-fg">{formatNumber(r.reach)}</strong>
+                        </span>
+                        <span>
+                          Likes: <strong className="text-fg">{formatNumber(r.likes)}</strong>
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Every captured story instant chronologically */}
+            <div>
+              <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-fg-subtle">
+                Story Timeline ({drawerItems.stories.length} archived)
+              </h3>
+              {drawerItems.stories.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border-strong p-4 text-center text-xs text-fg-muted">
+                  No stories captured on {drawerRow?.date}.
+                </div>
+              ) : (
+                <div className="glow-border glow-1 divide-y divide-border rounded-lg border border-border bg-surface">
+                  {drawerItems.stories.map((s, idx) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between px-3 py-2 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-primary-border bg-primary-soft text-[10px] font-bold tabular-nums text-primary-light">
+                          {idx + 1}
+                        </span>
+                        <span className="truncate font-mono text-[11px] text-fg">
+                          {s.id}
+                        </span>
+                      </div>
+                      <span className="shrink-0 tabular-nums text-[11px] font-medium text-fg-muted">
+                        {formatDateTimeShort(s.posted_at, data.timezone)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </ModalDrawer>
+    </div>
+  );
+}

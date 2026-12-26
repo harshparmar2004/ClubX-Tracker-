@@ -1,0 +1,451 @@
+import { NextResponse } from "next/server";
+
+export const dynamic = "force-dynamic";
+import { requireApiSession } from "@/lib/auth/server";
+import {
+  getAppConfigPublic,
+  listDailyRecords,
+  listFollowerSnapshots,
+  listMedia,
+  listMediaSnapshots,
+  listMonthlySnapshots,
+  listPagesSafe,
+  listStories,
+} from "@/lib/db/repository";
+import { computePageCycleMetrics } from "@/lib/metrics/analytics";
+import {
+  getActiveCycleWindow,
+  getCycleWindowForMonth,
+  toDateKeyInTimezone,
+} from "@/lib/metrics/timezone";
+
+export type PageClassification =
+  | "top"
+  | "strong"
+  | "growing"
+  | "watchlist";
+
+function classifyPage(params: {
+  views: number | null;
+  completionPct: number | null;
+  medianViews: number;
+}): PageClassification {
+  const { views, completionPct, medianViews } = params;
+  const v = views ?? 0;
+  const c = completionPct ?? 0;
+
+  if (v >= Math.max(400_000, medianViews * 1.25) && c >= 75) {
+    return "top";
+  }
+  if ((v >= medianViews && c >= 65) || c >= 85) {
+    return "strong";
+  }
+  if (v > 0 && c >= 50) {
+    return "growing";
+  }
+  return "watchlist";
+}
+
+function pctDelta(curr: number | null, prev: number | null): number | null {
+  if (curr === null || prev === null || prev <= 0) return null;
+  return Math.round(((curr - prev) / prev) * 1000) / 10;
+}
+
+export async function GET(request: Request) {
+  const auth = await requireApiSession();
+  if (!auth.ok) return auth.response;
+
+  const [
+    config,
+    pages,
+    dailyRecords,
+    allStories,
+    allReels,
+    mediaSnapshots,
+    followerSnapshots,
+    allMonthlySnapshots,
+  ] = await Promise.all([
+    getAppConfigPublic(auth.ctx),
+    listPagesSafe(auth.ctx),
+    listDailyRecords(auth.ctx),
+    listStories(auth.ctx),
+    listMedia(auth.ctx, { productType: "REELS" }),
+    listMediaSnapshots(auth.ctx),
+    listFollowerSnapshots(auth.ctx),
+    listMonthlySnapshots(auth.ctx),
+  ]);
+
+  const now = new Date();
+  const todayKey = toDateKeyInTimezone(now, config.timezone);
+  const activeCycle = getActiveCycleWindow(
+    config.month_start_day,
+    config.timezone,
+    now
+  );
+
+  const url = new URL(request.url);
+  const year = Number(url.searchParams.get("year") || activeCycle.year);
+  const month = Number(url.searchParams.get("month") || activeCycle.month);
+
+  const cycle = getCycleWindowForMonth(
+    year,
+    month,
+    config.month_start_day,
+    config.timezone,
+    now
+  );
+  const prevMonth = month === 1 ? 12 : month - 1;
+  const prevYear = month === 1 ? year - 1 : year;
+  const prevCycle = getCycleWindowForMonth(
+    prevYear,
+    prevMonth,
+    config.month_start_day,
+    config.timezone,
+    now
+  );
+
+  // Index locked monthly snapshots by `${page_id}:${year}-${month}`
+  const lockedMap = new Map(
+    allMonthlySnapshots.map((ms) => [
+      `${ms.page_id}:${ms.year}-${ms.month}`,
+      ms,
+    ])
+  );
+  const availableYearsSet = new Set<number>([activeCycle.year]);
+  for (const ms of allMonthlySnapshots) availableYearsSet.add(ms.year);
+  const availableYears = Array.from(availableYearsSet).sort((a, b) => b - a);
+
+  const startMs = cycle.startUtc.getTime();
+  const endMs = cycle.endUtc.getTime();
+
+  // Group follower snapshots by page
+  const followersByPage = new Map<string, typeof followerSnapshots>();
+  for (const fs of followerSnapshots) {
+    const arr = followersByPage.get(fs.page_id) ?? [];
+    arr.push(fs);
+    followersByPage.set(fs.page_id, arr);
+  }
+  for (const arr of followersByPage.values()) {
+    arr.sort(
+      (a, b) =>
+        new Date(a.captured_at).getTime() - new Date(b.captured_at).getTime()
+    );
+  }
+
+  // Stories & reels directly in this month's exact [startUtc, endUtc) window
+  const storiesCountByPage = new Map<string, number>();
+  for (const s of allStories) {
+    const t = new Date(s.posted_at).getTime();
+    if (t >= startMs && t < endMs) {
+      storiesCountByPage.set(
+        s.page_id,
+        (storiesCountByPage.get(s.page_id) ?? 0) + 1
+      );
+    }
+  }
+
+  const reelsCountByPage = new Map<string, number>();
+  for (const r of allReels) {
+    const t = new Date(r.posted_at).getTime();
+    if (t >= startMs && t < endMs) {
+      reelsCountByPage.set(
+        r.page_id,
+        (reelsCountByPage.get(r.page_id) ?? 0) + 1
+      );
+    }
+  }
+
+  let lockedPagesCount = 0;
+
+  const rawRows = pages.map((page) => {
+    const locked = lockedMap.get(`${page.id}:${year}-${month}`) ?? null;
+    const prevLocked =
+      lockedMap.get(`${page.id}:${prevYear}-${prevMonth}`) ?? null;
+    const priorYearLocked =
+      lockedMap.get(`${page.id}:${year - 1}-${month}`) ?? null;
+
+    if (locked) lockedPagesCount++;
+
+    const cm = computePageCycleMetrics({
+      page,
+      defaultStoryMin: config.default_story_min,
+      defaultReelMin: config.default_reel_min,
+      dailyRecords,
+      reels: allReels,
+      snapshots: mediaSnapshots,
+      cycle,
+    });
+    const prevCm = computePageCycleMetrics({
+      page,
+      defaultStoryMin: config.default_story_min,
+      defaultReelMin: config.default_reel_min,
+      dailyRecords,
+      reels: allReels,
+      snapshots: mediaSnapshots,
+      cycle: prevCycle,
+    });
+
+    const rawStories = Math.max(
+      cm.totalStories,
+      storiesCountByPage.get(page.id) ?? 0
+    );
+    const rawReels = Math.max(
+      cm.totalReels,
+      reelsCountByPage.get(page.id) ?? 0
+    );
+    const hasLiveMediaInMonth = rawReels > 0 || rawStories > 0 || cm.countableDays > 0;
+
+    // If this is an archived month (e.g. Jan 2025 - Oct 2026) with a locked snapshot
+    // and no granular live rows in memory, serve the permanent locked monthly snapshot seamlessly.
+    const useLockedAsPrimary = Boolean(locked && !hasLiveMediaInMonth);
+
+    const storiesShared = useLockedAsPrimary
+      ? locked!.stories_published
+      : rawStories;
+    const reelsUploaded = useLockedAsPrimary
+      ? locked!.reels_published
+      : rawReels;
+
+    const totalViews = useLockedAsPrimary
+      ? locked!.month_end_reel_views
+      : cm.cycleReelViews ?? locked?.month_end_reel_views ?? null;
+    const viewsGained = useLockedAsPrimary
+      ? locked!.month_end_views_gained
+      : cm.cycleViewsGained ?? locked?.month_end_views_gained ?? null;
+
+    const lockedMonthEndViews = locked?.month_end_reel_views ?? null;
+    const lateViewsSinceClose =
+      !useLockedAsPrimary &&
+      lockedMonthEndViews !== null &&
+      totalViews !== null &&
+      totalViews > lockedMonthEndViews
+        ? totalViews - lockedMonthEndViews
+        : null;
+
+    // Follower gain during cycle
+    let followersStart: number | null = null;
+    let followersEnd: number | null = null;
+    let followersGained: number | null = null;
+    let followerGrowthPct: number | null = null;
+
+    if (useLockedAsPrimary && locked) {
+      followersStart = locked.followers_start;
+      followersEnd = locked.followers_end;
+      followersGained = locked.followers_gained;
+      if (followersStart !== null && followersGained !== null && followersStart > 0) {
+        followerGrowthPct =
+          Math.round((followersGained / followersStart) * 1000) / 10;
+      }
+    } else {
+      const fSnaps = (followersByPage.get(page.id) ?? []).filter(
+        (s) => s.followers_count !== null
+      );
+      const inCycleSnaps = fSnaps.filter((s) => {
+        const t = new Date(s.captured_at).getTime();
+        return t >= startMs && t < endMs;
+      });
+      const preCycleSnaps = fSnaps.filter(
+        (s) => new Date(s.captured_at).getTime() < startMs
+      );
+
+      if (inCycleSnaps.length > 0) {
+        const latest = inCycleSnaps[inCycleSnaps.length - 1];
+        const baseline =
+          preCycleSnaps.length > 0
+            ? preCycleSnaps[preCycleSnaps.length - 1]
+            : inCycleSnaps[0];
+
+        followersStart = baseline.followers_count;
+        followersEnd = latest.followers_count;
+        if (followersStart !== null && followersEnd !== null) {
+          followersGained = followersEnd - followersStart;
+          followerGrowthPct =
+            followersStart > 0
+              ? Math.round((followersGained / followersStart) * 1000) / 10
+              : null;
+        }
+      } else if (locked) {
+        followersStart = locked.followers_start;
+        followersEnd = locked.followers_end;
+        followersGained = locked.followers_gained;
+        if (followersStart !== null && followersGained !== null && followersStart > 0) {
+          followerGrowthPct =
+            Math.round((followersGained / followersStart) * 1000) / 10;
+        }
+      }
+    }
+
+    const daysComplete = useLockedAsPrimary ? locked!.days_complete : cm.daysComplete;
+    const daysMissed = useLockedAsPrimary ? locked!.days_missed : cm.daysMissed;
+    const daysIncomplete = useLockedAsPrimary ? locked!.days_incomplete : cm.daysIncomplete;
+    const countableDays = useLockedAsPrimary
+      ? locked!.days_complete + locked!.days_partial + locked!.days_missed
+      : cm.countableDays;
+    const completionPct = useLockedAsPrimary
+      ? locked!.completion_pct
+      : cm.completionPct;
+
+    const avgViewsPerReel =
+      totalViews !== null && reelsUploaded > 0
+        ? Math.round(totalViews / reelsUploaded)
+        : null;
+
+    const prevMonthViews =
+      prevCm.cycleReelViews ?? prevLocked?.month_end_reel_views ?? null;
+    const viewsDeltaPct = pctDelta(totalViews, prevMonthViews);
+
+    const priorYearViews = priorYearLocked?.month_end_reel_views ?? null;
+    const yoyViewsDeltaPct = pctDelta(
+      lockedMonthEndViews ?? totalViews,
+      priorYearViews
+    );
+
+    const elapsedDaysForAvg = useLockedAsPrimary
+      ? cycle.totalDays
+      : cycle.elapsedDays;
+
+    return {
+      pageId: page.id,
+      cityName: page.city_name,
+      ownerLabel: page.owner_label,
+      username: page.username,
+      accountType: page.account_type,
+      status: page.status,
+      reelsUploaded,
+      totalViews,
+      lockedMonthEndViews,
+      lateViewsSinceClose,
+      viewsGained,
+      avgViewsPerReel,
+      followersStart,
+      followersEnd,
+      followersGained,
+      followerGrowthPct,
+      storiesShared,
+      avgStoriesPerDay:
+        elapsedDaysForAvg > 0
+          ? Math.round((storiesShared / elapsedDaysForAvg) * 10) / 10
+          : null,
+      daysComplete,
+      countableDays,
+      daysMissed,
+      daysIncomplete,
+      completionPct,
+      monthlyViewsTarget: cm.monthlyViewsTarget,
+      targetProgressPct:
+        page.monthly_views_target && totalViews !== null
+          ? Math.round((totalViews / page.monthly_views_target) * 1000) / 10
+          : cm.targetProgressPct,
+      prevMonthViews,
+      viewsDeltaPct,
+      priorYearViews,
+      yoyViewsDeltaPct,
+      isLocked: Boolean(locked),
+    };
+  });
+
+  // Compute median views across pages to classify pages objectively
+  const nonZeroViews = rawRows
+    .map((r) => r.totalViews)
+    .filter((v): v is number => v !== null && v > 0)
+    .sort((a, b) => a - b);
+  const medianViews =
+    nonZeroViews.length > 0
+      ? nonZeroViews[Math.floor(nonZeroViews.length / 2)]
+      : 250_000;
+
+  const rows = rawRows
+    .map((r) => ({
+      ...r,
+      classification: classifyPage({
+        views: r.totalViews,
+        completionPct: r.completionPct,
+        medianViews,
+      }),
+    }))
+    .sort((a, b) => (b.totalViews ?? -1) - (a.totalViews ?? -1));
+
+  // Fleet monthly summary
+  let totalViewsSum = 0;
+  let hasViews = false;
+  let lockedViewsSum = 0;
+  let hasLockedViews = false;
+  let viewsGainedSum = 0;
+  let hasGained = false;
+  let followersGainedSum = 0;
+  let hasFollowerGain = false;
+  let followersStartSum = 0;
+  let reelsUploadedSum = 0;
+  let storiesSharedSum = 0;
+  let totalCompleteDays = 0;
+  let totalCountableDays = 0;
+
+  for (const r of rows) {
+    reelsUploadedSum += r.reelsUploaded;
+    storiesSharedSum += r.storiesShared;
+    totalCompleteDays += r.daysComplete;
+    totalCountableDays += r.countableDays;
+    if (r.totalViews !== null) {
+      totalViewsSum += r.totalViews;
+      hasViews = true;
+    }
+    if (r.lockedMonthEndViews !== null) {
+      lockedViewsSum += r.lockedMonthEndViews;
+      hasLockedViews = true;
+    }
+    if (r.viewsGained !== null) {
+      viewsGainedSum += r.viewsGained;
+      hasGained = true;
+    }
+    if (r.followersGained !== null) {
+      followersGainedSum += r.followersGained;
+      hasFollowerGain = true;
+      followersStartSum += r.followersStart ?? 0;
+    }
+  }
+
+  return NextResponse.json({
+    cycle: {
+      label: cycle.label,
+      year: cycle.year,
+      month: cycle.month,
+      startDateKey: cycle.startDateKey,
+      endDateKey: cycle.endDateKey,
+      elapsedDays: cycle.elapsedDays,
+      totalDays: cycle.totalDays,
+    },
+    isLockedMonth: lockedPagesCount > 0,
+    availableYears,
+    previousCycleLabel: prevCycle.label,
+    todayKey,
+    timezone: config.timezone,
+    summary: {
+      totalPages: rows.length,
+      reelsUploaded: reelsUploadedSum,
+      totalViews: hasViews ? totalViewsSum : null,
+      lockedMonthEndViews: hasLockedViews ? lockedViewsSum : null,
+      viewsGained: hasGained ? viewsGainedSum : null,
+      avgViewsPerReel:
+        hasViews && reelsUploadedSum > 0
+          ? Math.round(totalViewsSum / reelsUploadedSum)
+          : null,
+      followersGained: hasFollowerGain ? followersGainedSum : null,
+      followerGrowthPct:
+        hasFollowerGain && followersStartSum > 0
+          ? Math.round((followersGainedSum / followersStartSum) * 1000) / 10
+          : null,
+      storiesShared: storiesSharedSum,
+      fleetCompletionPct:
+        totalCountableDays > 0
+          ? Math.round((totalCompleteDays / totalCountableDays) * 1000) / 10
+          : null,
+      tierCounts: {
+        top: rows.filter((r) => r.classification === "top").length,
+        strong: rows.filter((r) => r.classification === "strong").length,
+        growing: rows.filter((r) => r.classification === "growing").length,
+        watchlist: rows.filter((r) => r.classification === "watchlist").length,
+      },
+    },
+    rows,
+  });
+}

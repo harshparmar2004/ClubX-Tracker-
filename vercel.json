@@ -1,0 +1,21 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [
+    {
+      "path": "/api/cron/sync-hourly",
+      "schedule": "32 * * * *"
+    },
+    {
+      "path": "/api/cron/close-day",
+      "schedule": "40 * * * *"
+    },
+    {
+      "path": "/api/cron/close-month",
+      "schedule": "0 5 * * *"
+    },
+    {
+      "path": "/api/cron/refresh-tokens",
+      "schedule": "0 4 * * *"
+    }
+  ]
+}

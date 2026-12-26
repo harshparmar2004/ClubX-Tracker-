@@ -1,0 +1,42 @@
+{
+  "name": "pagetracker",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start -H 0.0.0.0",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:status": "tsx scripts/check-db.ts",
+    "seed:demo": "tsx scripts/seed-demo.ts",
+    "test-account": "tsx scripts/test-account.ts"
+  },
+  "dependencies": {
+    "@neon/auth": "^0.9.0",
+    "@neon/config": "^1.19.0",
+    "framer-motion": "^15.0.3",
+    "jspdf": "^3.0.1",
+    "jspdf-autotable": "^5.0.9",
+    "lucide-react": "^0.511.0",
+    "next": "^16.1.6",
+    "pg": "^8.16.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "recharts": "^3.11.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.4",
+    "@types/node": "^22.14.0",
+    "@types/pg": "^8.11.11",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "dotenv": "^16.4.7",
+    "eslint": "^9.24.0",
+    "eslint-config-next": "^16.1.6",
+    "tailwindcss": "^4.1.4",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

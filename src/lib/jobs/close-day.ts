@@ -1,0 +1,314 @@
+import {
+  getAppConfigPublic,
+  listDailyRecords,
+  listMedia,
+  listMediaSnapshots,
+  listPagesSafe,
+  listStories,
+  listSyncLogs,
+  listTokenLogs,
+  raiseAlertIfEnabled,
+  saveDailyRecord,
+  type AccessContext,
+} from "@/lib/db/repository";
+import type { DailyRecord, PageSafe } from "@/lib/db/types";
+import { buildLatestSnapshotMap } from "@/lib/metrics/analytics";
+import {
+  assessSyncReliabilityForDay,
+  computeDailyStatus,
+} from "@/lib/metrics/status";
+import {
+  addDaysToDateKey,
+  getDayComplianceWindowUtc,
+  isDayPastGraceWindow,
+  toDateKeyInTimezone,
+} from "@/lib/metrics/timezone";
+import { runCloseMonthJob } from "./close-month";
+
+const SYSTEM_CTX: AccessContext = { role: "system", userId: null };
+
+export interface ComputedDaySnapshot {
+  storiesCount: number;
+  reelsCount: number;
+  storyMin: number;
+  reelMin: number;
+  reelViewsThatDay: number | null;
+  status: DailyRecord["status"];
+  storyIds: string[];
+  reelIds: string[];
+  unreliableReason: string | null;
+}
+
+/**
+ * Computes the compliance numbers and status for a single (page, dateKey) window
+ * in the configured timezone, using persisted stories, reels, snapshots, and sync/token logs.
+ */
+export async function computeDayForPage(params: {
+  page: PageSafe;
+  dateKey: string;
+  timeZone: string;
+  dailyCutoffHour?: number;
+  graceHours: number;
+  defaultStoryMin: number;
+  defaultReelMin: number;
+  isLiveToday?: boolean;
+}): Promise<ComputedDaySnapshot> {
+  const {
+    page,
+    dateKey,
+    timeZone,
+    dailyCutoffHour = 24,
+    graceHours,
+    defaultStoryMin,
+    defaultReelMin,
+    isLiveToday,
+  } = params;
+
+  const { start, cutoff: end } = getDayComplianceWindowUtc(
+    dateKey,
+    timeZone,
+    dailyCutoffHour
+  );
+  const graceEnd = new Date(end.getTime() + graceHours * 3_600_000);
+
+  const [stories, reels, syncLogs, tokenLogs] = await Promise.all([
+    listStories(SYSTEM_CTX, {
+      pageId: page.id,
+      sinceIso: start.toISOString(),
+      untilIso: end.toISOString(),
+    }),
+    listMedia(SYSTEM_CTX, {
+      pageId: page.id,
+      productType: "REELS",
+      sinceIso: start.toISOString(),
+      untilIso: end.toISOString(),
+    }),
+    listSyncLogs(SYSTEM_CTX, {
+      pageId: page.id,
+      sinceIso: start.toISOString(),
+    }),
+    listTokenLogs(SYSTEM_CTX, {
+      pageId: page.id,
+      sinceIso: start.toISOString(),
+    }),
+  ]);
+
+  const reelIds = reels.map((r) => r.id);
+  const snapshots =
+    reelIds.length > 0
+      ? await listMediaSnapshots(SYSTEM_CTX, { mediaIds: reelIds })
+      : [];
+  const latestMap = buildLatestSnapshotMap(snapshots);
+
+  let viewsSum = 0;
+  let hasViewData = false;
+  for (const id of reelIds) {
+    const snap = latestMap.get(id);
+    if (snap && snap.views !== null) {
+      viewsSum += snap.views;
+      hasViewData = true;
+    }
+  }
+
+  const storyMin = page.story_min ?? defaultStoryMin;
+  const reelMin = page.reel_min ?? defaultReelMin;
+
+  let unreliable = false;
+  let unreliableReason: string | null = null;
+
+  if (isLiveToday) {
+    // Today is still in progress: only mark incomplete if account is currently errored or disconnected
+    if (!page.is_connected || page.status === "error") {
+      unreliable = true;
+      unreliableReason = page.last_error ?? "Account error or disconnected";
+    }
+  } else {
+    const reliability = assessSyncReliabilityForDay({
+      pageStatus: page.status,
+      isConnected: page.is_connected,
+      dayStartUtc: start,
+      dayGraceEndUtc: graceEnd,
+      syncLogs,
+      tokenLogs,
+    });
+    unreliable = reliability.unreliable;
+    unreliableReason = reliability.reason;
+  }
+
+  const status = computeDailyStatus({
+    storiesCount: stories.length,
+    reelsCount: reels.length,
+    storyMin,
+    reelMin,
+    isSyncUnreliable: unreliable,
+  });
+
+  return {
+    storiesCount: stories.length,
+    reelsCount: reels.length,
+    storyMin,
+    reelMin,
+    reelViewsThatDay: reelIds.length === 0 ? null : hasViewData ? viewsSum : null,
+    status,
+    storyIds: stories.map((s) => s.id),
+    reelIds,
+    unreliableReason,
+  };
+}
+
+/**
+ * Hourly Day-Close Job:
+ * Checks yesterday (and up to 2 days back in case cron missed a run) for every page.
+ * Once a day has passed midnight + `day_grace_hours` in the configured timezone,
+ * writes the permanently locked `daily_records` row (if not already locked).
+ * Raises `missed_day` alert if status is `missed` or `partial` (never for `incomplete`!).
+ */
+export async function runCloseDayJob(now = new Date()): Promise<{
+  ranAt: string;
+  timezone: string;
+  graceHours: number;
+  lockedCount: number;
+  skippedAlreadyLocked: number;
+  monthlyClosed?: {
+    targetYear: number;
+    targetMonth: number;
+    lockedCount: number;
+  } | null;
+  details: Array<{
+    pageId: string;
+    cityName: string;
+    date: string;
+    status: DailyRecord["status"];
+  }>;
+}> {
+  const config = await getAppConfigPublic(SYSTEM_CTX);
+  const pages = await listPagesSafe(SYSTEM_CTX);
+  const todayKey = toDateKeyInTimezone(now, config.timezone);
+
+  // Check up to 2 days back AND today (so when daily_cutoff_hour < 24, e.g. 10:00 PM IST,
+  // today concludes and locks automatically right after 10:00 PM for the 10:30 PM manager review!)
+  const candidateDates = [
+    addDaysToDateKey(todayKey, -2),
+    addDaysToDateKey(todayKey, -1),
+    todayKey,
+  ].filter((d) =>
+    isDayPastGraceWindow(
+      d,
+      config.timezone,
+      config.day_grace_hours,
+      now,
+      config.daily_cutoff_hour
+    )
+  );
+
+  if (candidateDates.length === 0) {
+    return {
+      ranAt: now.toISOString(),
+      timezone: config.timezone,
+      graceHours: config.day_grace_hours,
+      lockedCount: 0,
+      skippedAlreadyLocked: 0,
+      details: [],
+    };
+  }
+
+  const existingRecords = await listDailyRecords(SYSTEM_CTX, {
+    startDate: candidateDates[0],
+    endDate: candidateDates[candidateDates.length - 1],
+  });
+  const lockedKeySet = new Set(
+    existingRecords
+      .filter((r) => r.locked_at !== null)
+      .map((r) => `${r.page_id}:${r.date}`)
+  );
+
+  let lockedCount = 0;
+  let skippedAlreadyLocked = 0;
+  const details: Array<{
+    pageId: string;
+    cityName: string;
+    date: string;
+    status: DailyRecord["status"];
+  }> = [];
+
+  for (const page of pages) {
+    if (page.status === "paused") continue;
+
+    for (const dateKey of candidateDates) {
+      if (lockedKeySet.has(`${page.id}:${dateKey}`)) {
+        skippedAlreadyLocked++;
+        continue;
+      }
+
+      const computed = await computeDayForPage({
+        page,
+        dateKey,
+        timeZone: config.timezone,
+        dailyCutoffHour: config.daily_cutoff_hour,
+        graceHours: config.day_grace_hours,
+        defaultStoryMin: config.default_story_min,
+        defaultReelMin: config.default_reel_min,
+      });
+
+      const saved = await saveDailyRecord(SYSTEM_CTX, {
+        page_id: page.id,
+        date: dateKey,
+        stories_count: computed.storiesCount,
+        reels_count: computed.reelsCount,
+        story_min: computed.storyMin,
+        reel_min: computed.reelMin,
+        reel_views_that_day: computed.reelViewsThatDay,
+        status: computed.status,
+        story_ids: computed.storyIds,
+        reel_ids: computed.reelIds,
+        locked_at: now.toISOString(),
+      });
+
+      lockedCount++;
+      details.push({
+        pageId: page.id,
+        cityName: page.city_name,
+        date: dateKey,
+        status: saved.status,
+      });
+
+      // Raise alert for missed or partial days (NEVER for incomplete days!)
+      if (saved.status === "missed" || saved.status === "partial") {
+        await raiseAlertIfEnabled(SYSTEM_CTX, {
+          page_id: page.id,
+          type: "missed_day",
+          message: `${page.city_name}${page.username ? ` (@${page.username})` : ""} ${saved.status === "missed" ? "missed" : "fell short of"} daily minimum on ${dateKey} (${saved.stories_count}/${saved.story_min} stories, ${saved.reels_count}/${saved.reel_min} reels).`,
+        });
+      }
+    }
+  }
+
+  // Also auto-lock the previous completed monthly cycle once past its grace window
+  let monthlyClosed: {
+    targetYear: number;
+    targetMonth: number;
+    lockedCount: number;
+  } | null = null;
+  try {
+    const mRes = await runCloseMonthJob(now);
+    if (mRes.lockedCount > 0) {
+      monthlyClosed = {
+        targetYear: mRes.targetYear,
+        targetMonth: mRes.targetMonth,
+        lockedCount: mRes.lockedCount,
+      };
+    }
+  } catch {
+    // Non-fatal: day close results still succeed even if monthly close retries on next run
+  }
+
+  return {
+    ranAt: now.toISOString(),
+    timezone: config.timezone,
+    graceHours: config.day_grace_hours,
+    lockedCount,
+    skippedAlreadyLocked,
+    monthlyClosed,
+    details,
+  };
+}
