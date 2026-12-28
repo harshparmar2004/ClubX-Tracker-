@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import dotenv from "dotenv";
 dotenv.config({ path: ".env.local" });
 dotenv.config();
@@ -561,4 +563,56 @@ assert.equal(computeMonthlyLevel({ complianceRate: 68.0, countableDays: 20 }).ti
 assert.equal(computeMonthlyLevel({ complianceRate: 40.0, countableDays: 20 }).tier, "C");
 assert.equal(computeMonthlyLevel({ complianceRate: null, countableDays: 0 }).tier, "NA");
 
-console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10 PM cutoff, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, NULL preservation).");
+// 17. Database migrations & Render blueprint deployment integrity checks
+const migrationsDir = path.join(process.cwd(), "db", "migrations");
+const migFiles = fs
+  .readdirSync(migrationsDir)
+  .filter((f) => f.endsWith(".sql"))
+  .sort();
+assert.equal(migFiles.length, 9, "Expected exactly 9 ordered SQL migrations (0001..0009)");
+assert.equal(migFiles[0], "0001_init.sql");
+assert.equal(migFiles[migFiles.length - 1], "0009_production_defaults_and_indexes.sql");
+
+const allSql = migFiles
+  .map((f) => fs.readFileSync(path.join(migrationsDir, f), "utf8"))
+  .join("\n");
+for (const table of [
+  "profiles",
+  "app_config",
+  "pages",
+  "stories",
+  "media",
+  "media_snapshots",
+  "follower_snapshots",
+  "daily_records",
+  "monthly_snapshots",
+  "sync_logs",
+  "token_logs",
+  "alerts",
+  "audit_logs",
+]) {
+  assert.ok(
+    new RegExp(`ALTER\\s+TABLE\\s+${table}\\s+ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY`, "i").test(
+      allSql
+    ),
+    `RLS must be enabled on table ${table}`
+  );
+}
+const mig0009 = fs.readFileSync(
+  path.join(migrationsDir, "0009_production_defaults_and_indexes.sql"),
+  "utf8"
+);
+assert.ok(mig0009.includes("Asia/Kolkata"), "0009 must align fresh app_config timezone to Asia/Kolkata");
+assert.ok(mig0009.includes("uq_profiles_email_lower"), "0009 must enforce case-insensitive Super Admin email uniqueness");
+assert.ok(
+  mig0009.includes("idx_media_page_product_media_type_posted"),
+  "0009 must add composite media index including media_type"
+);
+
+const renderYaml = fs.readFileSync(path.join(process.cwd(), "render.yaml"), "utf8");
+assert.ok(renderYaml.includes("npm run db:migrate"), "render.yaml must run db:migrate during build");
+assert.ok(renderYaml.includes("DATABASE_URL_UNPOOLED"), "render.yaml must include DATABASE_URL_UNPOOLED");
+assert.ok(renderYaml.includes("ADMIN_BOOTSTRAP_PASSWORD"), "render.yaml must support ADMIN_BOOTSTRAP_PASSWORD");
+assert.ok(renderYaml.includes("healthCheckPath: /api/health"), "render.yaml must configure /api/health");
+
+console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10 PM cutoff, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, SQL migrations + RLS + Render blueprint checks, NULL preservation).");

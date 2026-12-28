@@ -1,4 +1,5 @@
 import { Pool, type PoolClient } from "pg";
+import { redactSecrets } from "@/lib/crypto";
 
 declare global {
   var __pagetrackerPgPool: Pool | undefined;
@@ -21,16 +22,28 @@ export function getPool(): Pool {
     throw new Error("DATABASE_URL is not configured.");
   }
   if (!globalThis.__pagetrackerPgPool) {
-    const connectionString = process.env.DATABASE_URL!;
-    globalThis.__pagetrackerPgPool = new Pool({
+    const connectionString = process.env.DATABASE_URL!.trim();
+    const pool = new Pool({
       connectionString,
       max: 10,
       idleTimeoutMillis: 20_000,
-      connectionTimeoutMillis: 10_000,
+      connectionTimeoutMillis: 15_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
       ssl: connectionString.includes("localhost")
         ? undefined
         : { rejectUnauthorized: false },
     });
+
+    // Prevent unhandled 'error' events when Neon scales idle computes to zero
+    pool.on("error", (err) => {
+      console.error(
+        "[pagetracker:pg-pool] idle client disconnected:",
+        redactSecrets(err.message)
+      );
+    });
+
+    globalThis.__pagetrackerPgPool = pool;
   }
   return globalThis.__pagetrackerPgPool;
 }

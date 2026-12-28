@@ -64,16 +64,25 @@ export async function GET(request: Request) {
   // 1. Optional Read-Only Day Inspection Detail (click any colored calendar cell)
   // ---------------------------------------------------------------------------
   if (detailPageKey && detailDate && /^\d{4}-\d{2}-\d{2}$/.test(detailDate)) {
+    const pages = await listPagesSafe(SYSTEM_CTX);
+    const matchedPage = pages.find((p) => p.id === detailPageKey);
+    if (!matchedPage) {
+      return NextResponse.json(
+        { error: "Page not found" },
+        { status: 404 }
+      );
+    }
+
     const config = await getAppConfigPublic(SYSTEM_CTX);
     const { start, end } = getDayWindowUtc(detailDate, config.timezone);
     const [stories, allDayMedia] = await Promise.all([
       listStories(SYSTEM_CTX, {
-        pageId: detailPageKey,
+        pageId: matchedPage.id,
         sinceIso: start.toISOString(),
         untilIso: end.toISOString(),
       }),
       listMedia(SYSTEM_CTX, {
-        pageId: detailPageKey,
+        pageId: matchedPage.id,
         sinceIso: start.toISOString(),
         untilIso: end.toISOString(),
       }),
