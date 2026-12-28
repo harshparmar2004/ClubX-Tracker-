@@ -755,22 +755,16 @@ function CompanyBoardContent() {
       {/* Unified 64px Sticky Top Navbar */}
       <header className="glow-edge-b sticky top-0 z-30 min-h-[64px] border-b border-border bg-surface/95 backdrop-blur-md">
         <div className="mx-auto flex w-full max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6 lg:min-h-[63px] lg:flex-nowrap lg:px-8 lg:py-0">
-          {/* Left: Brand + Company Live Board identity */}
-          <div className="flex items-center gap-3 min-w-0">
+          {/* Left: Brand + (Company Leaderboard) */}
+          <div className="flex min-w-0 items-center gap-2.5">
             <BrandMark className="h-8 w-8 shrink-0" size={32} />
-            <div className="min-w-0 leading-tight">
-              <div className="flex items-center gap-2">
-                <span className="font-display truncate text-[15px] font-semibold tracking-tight text-fg sm:text-[16px]">
-                  ClubX Tracker
-                </span>
-                <span className="hidden items-center gap-1.5 rounded-full border border-success-border bg-success-soft px-2 py-0.5 text-[10px] font-semibold text-success sm:inline-flex">
-                  <span className="dot-live-glow h-1.5 w-1.5 rounded-full" />
-                  Company Live Board
-                </span>
-              </div>
-              <p className="hidden text-[11px] text-fg-muted md:block">
-                Team transparency &middot; Live daily progress &amp; monthly history
-              </p>
+            <div className="flex min-w-0 items-baseline gap-1.5">
+              <span className="font-display truncate text-[15px] font-semibold tracking-tight text-fg sm:text-[16px]">
+                ClubX Tracker
+              </span>
+              <span className="hidden shrink-0 text-xs font-medium text-fg-muted sm:inline">
+                (Company Leaderboard)
+              </span>
             </div>
           </div>
 
