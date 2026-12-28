@@ -10,6 +10,7 @@ import {
 import {
   buildDayReelsLookup,
   computePageCycleMetrics,
+  getPostsForPageDate,
   getReelsForPageDate,
 } from "@/lib/metrics/analytics";
 import {
@@ -26,7 +27,7 @@ export async function GET(request: Request) {
   const [config, pages, reels, snapshots] = await Promise.all([
     getAppConfigPublic(auth.ctx),
     listPagesSafe(auth.ctx),
-    listMedia(auth.ctx, { productType: "REELS" }),
+    listMedia(auth.ctx),
     listMediaSnapshots(auth.ctx),
   ]);
 
@@ -121,12 +122,19 @@ export async function GET(request: Request) {
     })
     .map((r) => {
       const p = pageMap.get(r.page_id);
+      const dayPosts = getPostsForPageDate(dayReelsLookup, r.page_id, r.date);
       return {
         ...r,
         city_name: p?.city_name ?? "Unknown",
         username: p?.username ?? null,
         owner_label: p?.owner_label ?? "",
+        posts_count: dayPosts.length,
+        carousels_count: dayPosts.filter((x) => x.content_kind === "carousel")
+          .length,
+        single_posts_count: dayPosts.filter((x) => x.content_kind === "post")
+          .length,
         reels: getReelsForPageDate(dayReelsLookup, r.page_id, r.date, r.reel_ids),
+        posts: dayPosts,
       };
     });
 

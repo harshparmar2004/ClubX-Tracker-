@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireApiAdmin, requireApiSession } from "@/lib/auth/server";
+import { hashPassword } from "@/lib/crypto";
 import {
   inviteTeamMember,
   listProfiles,
@@ -41,6 +42,7 @@ export async function POST(request: Request) {
     email?: string;
     emails?: string[];
     name?: string;
+    password?: string;
   };
 
   // Support either a single email or multiple comma/newline/space-separated Super Admin emails
@@ -78,6 +80,16 @@ export async function POST(request: Request) {
   }
 
   const explicitName = (body.name || "").trim();
+  const initialPassword = (body.password || "").trim();
+  if (initialPassword.length > 0 && initialPassword.length < 8) {
+    return NextResponse.json(
+      { error: "Initial password must be at least 8 characters (or leave blank for first-time self-setup)." },
+      { status: 400 }
+    );
+  }
+  const passwordHash =
+    initialPassword.length >= 8 ? hashPassword(initialPassword) : undefined;
+
   const createdProfiles = [];
   for (const email of uniqueEmails) {
     const displayName =
@@ -89,6 +101,7 @@ export async function POST(request: Request) {
       email,
       name: displayName,
       role: "admin", // Strictly Super Admin — never Viewer
+      password_hash: passwordHash,
     });
     createdProfiles.push(profile);
   }

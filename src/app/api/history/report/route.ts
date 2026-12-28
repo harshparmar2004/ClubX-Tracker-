@@ -69,7 +69,7 @@ export async function GET(request: Request) {
       startDate: prevCycle.startDateKey,
       endDate: currentCycle.endDateKey,
     }),
-    listMedia(auth.ctx, { pageId, productType: "REELS" }),
+    listMedia(auth.ctx, { pageId }),
   ]);
 
   const snapshots =

@@ -9,9 +9,9 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "PageTracker — Instagram City Pages Dashboard",
+  title: "ClubX Tracker — Instagram Operations Dashboard",
   description:
-    "Internal compliance and reel performance tracker across 15 city Instagram pages.",
+    "Internal compliance, daily deliverables, and monthly reel analytics tracker across ClubX Instagram city pages.",
 };
 
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("pagetracker-theme");if(t!=="light"&&t!=="dark"){t="dark";}document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}})();`;

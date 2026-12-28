@@ -2,9 +2,9 @@ import { createNeonAuth } from "@neon/auth/next/server";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { signToken, verifySignedToken } from "@/lib/crypto";
-import { isDemoModeEnabled } from "@/lib/db/pool";
 import {
   findOrCreateProfileForUser,
+  getProfileAuthByEmail,
   type AccessContext,
 } from "@/lib/db/repository";
 import type { SessionUser } from "@/lib/db/types";
@@ -33,7 +33,7 @@ export function getNeonAuth() {
 }
 
 export async function getSessionUser(): Promise<SessionUser | null> {
-  // 1. Primary path: Managed Neon Auth
+  // 1. Primary path: Managed Neon Auth (still enforced against authorized Super Admins in `profiles`)
   const neonAuth = getNeonAuth();
   if (neonAuth) {
     try {
@@ -44,7 +44,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
           email: session.user.email,
           name: session.user.name || session.user.email.split("@")[0],
         });
-        if (!profile) return null;
+        if (!profile || profile.role !== "admin") return null;
         return {
           id: profile.id,
           email: profile.email,
@@ -54,15 +54,12 @@ export async function getSessionUser(): Promise<SessionUser | null> {
         };
       }
     } catch {
-      // Fall through to demo session only when USE_DEMO_DATA=true
+      // Fall through to DB-backed signed session cookie
     }
   }
 
-  // 2. Signed local Super Admin session cookie (development only — disabled in production)
-  if (
-    process.env.NODE_ENV !== "production" &&
-    (!isNeonAuthConfigured() || isDemoModeEnabled())
-  ) {
+  // 2. Signed DB-backed Super Admin session cookie (HMAC-SHA256 verified + live `profiles` allowlist check)
+  try {
     const cookieStore = await cookies();
     const raw = cookieStore.get(DEMO_SESSION_COOKIE)?.value;
     if (raw) {
@@ -72,21 +69,22 @@ export async function getSessionUser(): Promise<SessionUser | null> {
         name: string;
       }>(raw);
       if (verified?.id && verified.email) {
-        const profile = await findOrCreateProfileForUser({
-          id: verified.id,
-          email: verified.email,
-          name: verified.name,
-        });
-        if (!profile) return null;
+        // Strictly check live database allowlist on every request so revoking an admin kicks them out immediately
+        const liveProfile = await getProfileAuthByEmail(verified.email);
+        if (!liveProfile || liveProfile.role !== "admin") {
+          return null;
+        }
         return {
-          id: profile.id,
-          email: profile.email,
-          name: profile.name,
-          role: profile.role,
+          id: liveProfile.id,
+          email: liveProfile.email,
+          name: liveProfile.name,
+          role: liveProfile.role,
           authMode: "demo",
         };
       }
     }
+  } catch {
+    // Invalid signature or missing ENCRYPTION_KEY
   }
 
   return null;

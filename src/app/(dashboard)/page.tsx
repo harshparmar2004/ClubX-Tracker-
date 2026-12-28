@@ -29,6 +29,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
@@ -58,9 +59,13 @@ interface OverviewData {
     totalStoriesTargetToday: number;
     totalReelsToday: number;
     totalReelsTargetToday: number;
+    totalPostsToday?: number;
     totalStoriesMonth: number;
     totalReelsMonth: number;
+    totalPostsMonth?: number;
     monthlyReelViews: number | null;
+    monthlyReelOnlyViews?: number | null;
+    monthlyFeedPostViews?: number | null;
     monthlyViewsGained: number | null;
     avgViewsPerReel: number | null;
     viewsMomPct: number | null;
@@ -541,53 +546,52 @@ export default function OverviewPage() {
 
   return (
     <div className="space-y-5">
-      {/* 1. Executive Header */}
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="font-display text-lg font-semibold tracking-tight text-fg">
-              Overview
-            </h1>
+      {/* 1. Executive Header (rendered inside unified 64px top navbar) */}
+      <PageHeaderBar
+        title="Overview"
+        badges={
+          <>
             <span className="glow-border glow-1 inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-fg-muted">
               <span className="dot-live-glow h-1.5 w-1.5 rounded-full" />
               {data.todayKey}
             </span>
-            <span className="text-xs text-fg-muted">
+            <span className="hidden text-xs text-fg-muted md:inline">
               Cycle <strong className="font-semibold text-fg">{cycle.label}</strong>{" "}
               (Day {cycle.elapsedDays}/{cycle.totalDays}) &middot; {data.timezone}
             </span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {data.isAdmin && (
-            <button
-              type="button"
-              disabled={syncingAll}
-              onClick={handleSyncAll}
-              className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+          </>
+        }
+        actions={
+          <>
+            {data.isAdmin && (
+              <button
+                type="button"
+                disabled={syncingAll}
+                onClick={handleSyncAll}
+                className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${syncingAll ? "animate-spin text-primary" : "text-fg-muted"}`}
+                />
+                {syncingAll ? "Syncing..." : "Sync All"}
+              </button>
+            )}
+            <Link
+              href="/daily-tracker"
+              className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
             >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${syncingAll ? "animate-spin text-primary" : "text-fg-muted"}`}
-              />
-              {syncingAll ? "Syncing..." : "Sync All"}
-            </button>
-          )}
-          <Link
-            href="/daily-tracker"
-            className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-          >
-            Daily Tracker
-            <ArrowUpRight className="h-3 w-3 text-fg-subtle" />
-          </Link>
-          <Link
-            href="/monthly-views"
-            className="btn-primary-gradient inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
-          >
-            Monthly Views
-          </Link>
-        </div>
-      </div>
+              Daily Tracker
+              <ArrowUpRight className="h-3 w-3 text-fg-subtle" />
+            </Link>
+            <Link
+              href="/monthly-views"
+              className="btn-primary-gradient inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+            >
+              Monthly Views
+            </Link>
+          </>
+        }
+      />
 
       {notice && (
         <div className="glow-border glow-2 flex items-center justify-between rounded-lg border border-primary-border bg-primary-soft px-3.5 py-2 text-xs text-fg">
@@ -647,14 +651,14 @@ export default function OverviewPage() {
           label="Today's Readiness"
           value={`${summary.pagesCompleteToday}/${summary.totalPages}`}
           badge={`${todayCompletePct}%`}
-          subtext={`${summary.totalStoriesToday} stories · ${summary.totalReelsToday} reels live`}
+          subtext={`${summary.totalStoriesToday} Stories · ${summary.totalReelsToday} Reels${(summary.totalPostsToday ?? 0) > 0 ? ` · ${summary.totalPostsToday} Posts` : ""} live`}
           tone={todayCompletePct >= 75 ? "success" : "warning"}
           icon={<Images className="h-3.5 w-3.5" />}
         />
         <MetricCard
           label="Monthly Content"
-          value={`${formatNumber(summary.totalReelsMonth)} reels`}
-          subtext={`${formatNumber(summary.totalStoriesMonth)} stories · ${formatCompact(summary.avgViewsPerReel)}/reel`}
+          value={`${formatNumber(summary.totalReelsMonth)} Reels`}
+          subtext={`${formatNumber(summary.totalStoriesMonth)} Stories${(summary.totalPostsMonth ?? 0) > 0 ? ` · ${formatNumber(summary.totalPostsMonth)} Carousels & Posts` : ""} · ${formatCompact(summary.avgViewsPerReel)}/item`}
           tone="default"
           icon={<Film className="h-3.5 w-3.5" />}
         />
@@ -1166,9 +1170,9 @@ export default function OverviewPage() {
                                 </span>
                               </div>
                               <div className="mt-0.5 truncate text-[10.5px] tabular-nums text-fg-muted">
-                                {p.daysComplete ?? 0}/{p.countableDays ?? 0}d
-                                met &middot; {formatNumber(p.storiesMonth)}s ·{" "}
-                                {p.reelsMonth ?? 0}r
+                                {p.daysComplete ?? 0}/{p.countableDays ?? 0} days
+                                met &middot; {formatNumber(p.storiesMonth)} Stories ·{" "}
+                                {p.reelsMonth ?? 0} Reels
                                 {!isTop && missedVal > 0
                                   ? ` · ${missedVal} missed`
                                   : ""}
@@ -1210,15 +1214,15 @@ export default function OverviewPage() {
                               </span>
                             </div>
                             <div className="mt-0.5 truncate text-[10.5px] tabular-nums text-fg-muted">
-                              {p.stories}/{p.storyMin} stories &middot;{" "}
-                              {p.reels}/{p.reelMin} reels
+                              {p.stories}/{p.storyMin} Stories &middot;{" "}
+                              {p.reels}/{p.reelMin} Reels
                               {!isTop && (storiesShort > 0 || reelsShort > 0)
                                 ? ` · short ${[
-                                    storiesShort > 0 ? `${storiesShort}s` : null,
-                                    reelsShort > 0 ? `${reelsShort}r` : null,
+                                    storiesShort > 0 ? `${storiesShort} Stories` : null,
+                                    reelsShort > 0 ? `${reelsShort} ${reelsShort === 1 ? "Reel" : "Reels"}` : null,
                                   ]
                                     .filter(Boolean)
-                                    .join(" ")}`
+                                    .join(" · ")}`
                                 : ""}
                             </div>
                           </div>

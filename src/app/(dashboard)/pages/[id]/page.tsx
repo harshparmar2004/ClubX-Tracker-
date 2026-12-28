@@ -29,6 +29,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import {
   CopyLinkButton,
@@ -54,6 +55,7 @@ import {
   formatRelativeTime,
 } from "@/lib/format";
 import type { ReelWithLatestMetrics } from "@/lib/metrics/analytics";
+import { formatPostsCarouselsSummary } from "@/lib/metrics/media";
 import { addDaysToDateKey } from "@/lib/metrics/timezone";
 
 interface WeeklyDayRow {
@@ -64,10 +66,14 @@ interface WeeklyDayRow {
   story_min: number;
   reels_count: number;
   reel_min: number;
+  posts_count?: number;
+  carousels_count?: number;
+  single_posts_count?: number;
   work_pct: number | null;
   reel_views: number | null;
   locked_at: string | null;
   reels: DayReelLinkItem[];
+  posts?: DayReelLinkItem[];
 }
 
 interface PageWeeklyReportResponse {
@@ -308,7 +314,7 @@ export default function PageWeeklyReportScreen() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `pagetracker-${page.city_name.toLowerCase().replace(/\s+/g, "-")}-week-${week.startDateKey}-to-${week.endDateKey}.csv`;
+    a.download = `clubx-tracker-${page.city_name.toLowerCase().replace(/\s+/g, "-")}-week-${week.startDateKey}-to-${week.endDateKey}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -353,105 +359,92 @@ export default function PageWeeklyReportScreen() {
 
   return (
     <div className="space-y-5">
-      {/* 1. Header & Week Switcher */}
-      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Link
-              href="/pages"
-              className="inline-flex items-center gap-1 text-xs font-medium text-fg-muted transition-colors duration-150 hover:text-primary-light"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Weekly Tracking
-            </Link>
-            <span className="text-fg-faint">/</span>
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold tabular-nums text-fg-muted">
+      {/* 1. Header & Week Switcher (unified 64px top navbar) */}
+      <PageHeaderBar
+        leading={
+          <Link
+            href="/pages"
+            aria-label="Back to Weekly Tracking"
+            title="Back to Weekly Tracking"
+            className="btn-secondary-dark inline-flex h-8 w-8 items-center justify-center rounded-lg"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+          </Link>
+        }
+        title={`${page.city_name} — Weekly Report`}
+        badges={
+          <>
+            <PageStatusChip status={page.status} />
+            {week.isCurrentWeek && <DailyStatusChip status={today.status} />}
+            <span className="hidden items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-fg-muted xl:inline-flex">
               <CalendarRange className="h-3 w-3 text-primary" />
               {week.startDateKey} to {week.endDateKey}
             </span>
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-lg font-semibold tracking-tight text-fg">
-              {page.city_name} — Weekly Report
-            </h1>
-            <PageStatusChip status={page.status} />
-            {week.isCurrentWeek && <DailyStatusChip status={today.status} />}
-          </div>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            {page.username ? `@${page.username}` : "Unconnected"} &middot;{" "}
-            {page.owner_label || "Unassigned"} &middot; Target{" "}
-            <strong className="font-semibold text-fg">
-              {page.effective_story_min} stories
-            </strong>{" "}
-            &amp;{" "}
-            <strong className="font-semibold text-fg">
-              {page.effective_reel_min} reel/day
-            </strong>{" "}
-            &middot; Last sync {formatRelativeTime(page.last_sync_at)}
-          </p>
-        </div>
+          </>
+        }
+        subtitle={`${page.username ? `@${page.username}` : "Unconnected"} · ${page.owner_label || "Unassigned"} · Target ${page.effective_story_min} stories & ${page.effective_reel_min} ${page.effective_reel_min === 1 ? "reel" : "reels"}/day · Synced ${formatRelativeTime(page.last_sync_at)}`}
+        actions={
+          <>
+            <div className="glow-border glow-1 inline-flex items-center rounded-lg border border-border-strong bg-surface-2 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => shiftWeek(-7)}
+                title="Previous 7 days"
+                className="rounded-md p-1 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setEndDate("")}
+                className="px-2 py-0.5 text-[11px] font-semibold text-fg transition-colors duration-150 hover:text-primary-light whitespace-nowrap"
+              >
+                {week.isCurrentWeek ? "Current Week" : "Jump to Current"}
+              </button>
+              <button
+                type="button"
+                disabled={week.isCurrentWeek}
+                onClick={() => shiftWeek(7)}
+                title="Next 7 days"
+                className="rounded-md p-1 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-35"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {/* Week Navigation */}
-          <div className="glow-border glow-1 inline-flex items-center rounded-lg border border-border-strong bg-surface-2 p-0.5 text-xs">
+            {data.isAdmin && (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={handleSyncNow}
+                className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`}
+                />
+                {syncing ? "Syncing..." : "Sync"}
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => shiftWeek(-7)}
-              title="Previous 7 days"
-              className="rounded-md p-1.5 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
+              onClick={handleExportWeeklyCsv}
+              className="btn-primary-gradient inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
+              <Download className="h-3.5 w-3.5" />
+              CSV
             </button>
-            <button
-              type="button"
-              onClick={() => setEndDate("")}
-              className="px-2 py-1 text-[11.5px] font-semibold text-fg transition-colors duration-150 hover:text-primary-light whitespace-nowrap"
-            >
-              {week.isCurrentWeek ? "Current Week" : "Jump to Current"}
-            </button>
-            <button
-              type="button"
-              disabled={week.isCurrentWeek}
-              onClick={() => shiftWeek(7)}
-              title="Next 7 days"
-              className="rounded-md p-1.5 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-35"
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
 
-          {data.isAdmin && (
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={handleSyncNow}
-              className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+            <Link
+              href={`/history/report/${page.id}`}
+              className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap"
             >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`}
-              />
-              {syncing ? "Syncing..." : "Sync"}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleExportWeeklyCsv}
-            className="btn-primary-gradient inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
-          >
-            <Download className="h-3.5 w-3.5" />
-            CSV
-          </button>
-
-          <Link
-            href={`/history/report/${page.id}`}
-            className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap"
-          >
-            <FileBarChart2 className="h-3.5 w-3.5" />
-            Monthly
-          </Link>
-        </div>
-      </div>
+              <FileBarChart2 className="h-3.5 w-3.5" />
+              Monthly
+            </Link>
+          </>
+        }
+      />
 
       {banner && (
         <div className="glow-border glow-2 rounded-lg border border-primary-border bg-primary-soft px-4 py-2.5 text-xs text-fg">
@@ -528,17 +521,26 @@ export default function PageWeeklyReportScreen() {
             </p>
           </div>
           <span className="text-[11px] text-fg-muted">
-            Click any <strong className="text-primary-light">R1↗ R2↗</strong> link to
-            open the live reel
+            Click any <strong className="text-primary-light">Reel</strong>,{" "}
+            <strong className="text-info">Carousel</strong>, or{" "}
+            <strong className="text-info">Post</strong> link to open live
           </span>
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
           {week.days.map((d) => {
             const chip = formatDayChip(d.date, d.is_today);
+            const postsLabel = formatPostsCarouselsSummary(
+              d.carousels_count ?? 0,
+              d.single_posts_count ?? 0
+            );
             const isEmpty =
-              d.work_pct === null && d.stories_count === 0 && d.reels_count === 0;
+              d.work_pct === null &&
+              d.stories_count === 0 &&
+              d.reels_count === 0 &&
+              (d.posts_count ?? 0) === 0;
             const theme = dayCardTheme(d.status, isEmpty, d.is_today);
+            const dayLinks = [...(d.reels ?? []), ...(d.posts ?? [])];
             return (
               <div
                 key={d.date}
@@ -558,13 +560,23 @@ export default function PageWeeklyReportScreen() {
                   {d.work_pct !== null ? `${d.work_pct}%` : "—"}
                 </div>
                 <div
-                  className={`mt-1 text-[11px] font-medium tabular-nums ${theme.sub}`}
+                  className={`mt-1 text-[10.5px] font-medium tabular-nums leading-tight ${theme.sub}`}
                 >
-                  {d.stories_count}/{d.story_min}s · {d.reels_count}/{d.reel_min}r
+                  <div>
+                    {d.stories_count}/{d.story_min} Stories
+                  </div>
+                  <div>
+                    {d.reels_count}/{d.reel_min} Reels
+                  </div>
+                  {postsLabel && (
+                    <div className="mt-0.5 text-[10px] font-semibold text-info">
+                      +{postsLabel}
+                    </div>
+                  )}
                 </div>
                 <div className="mt-1 min-h-[16px]">
                   <ReelLinkPills
-                    reels={d.reels}
+                    reels={dayLinks}
                     variant="micro"
                     timezone={timezone}
                   />

@@ -42,14 +42,14 @@
   --ig-grad-end: #f97316;
   --ig-gradient: linear-gradient(135deg, #7c3aed 0%, #c026d3 55%, #f97316 100%);
 
-  /* Glow Border Tokens */
-  --glow-edge-1: rgba(139, 92, 246, 0.55);
-  --glow-edge-2: rgba(192, 38, 211, 0.3);
-  --glow-edge-3: rgba(255, 255, 255, 0.06);
-  --glow-halo-sm: 0 0 0 1px rgba(139, 92, 246, 0.1), 0 0 18px rgba(139, 92, 246, 0.1);
-  --glow-halo-md: 0 0 0 1px rgba(139, 92, 246, 0.18), 0 0 26px rgba(139, 92, 246, 0.18);
-  --glow-halo-lg: 0 0 0 1px rgba(139, 92, 246, 0.3), 0 0 36px rgba(139, 92, 246, 0.3);
-  --glow-input-border: rgba(139, 92, 246, 0.22);
+  /* Glow Border Tokens (restrained resting states; strong focal accents) */
+  --glow-edge-1: rgba(139, 92, 246, 0.48);
+  --glow-edge-2: rgba(192, 38, 211, 0.24);
+  --glow-edge-3: rgba(255, 255, 255, 0.055);
+  --glow-halo-sm: 0 0 0 1px rgba(139, 92, 246, 0.06), 0 0 14px rgba(139, 92, 246, 0.055);
+  --glow-halo-md: 0 0 0 1px rgba(139, 92, 246, 0.16), 0 0 24px rgba(139, 92, 246, 0.16);
+  --glow-halo-lg: 0 0 0 1px rgba(139, 92, 246, 0.28), 0 0 34px rgba(139, 92, 246, 0.26);
+  --glow-input-border: rgba(139, 92, 246, 0.2);
 
   /* Status Glow Tokens */
   --glow-success: rgba(52, 211, 153, 0.35);
@@ -111,7 +111,7 @@
   --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.55);
 }
 
-[data-theme="light"] {
+html[data-theme="light"] {
   color-scheme: light;
 
   /* Previous warm beige + crisp white + steel-sky blue light mode */
@@ -153,12 +153,12 @@
   --ig-gradient: linear-gradient(135deg, #26628f 0%, #357196 55%, #45aee3 100%);
 
   /* Restrained Light-Mode Glow Border Tokens */
-  --glow-edge-1: rgba(53, 112, 150, 0.38);
-  --glow-edge-2: rgba(69, 174, 227, 0.24);
-  --glow-edge-3: rgba(24, 24, 27, 0.08);
-  --glow-halo-sm: 0 0 0 1px rgba(53, 112, 150, 0.08), 0 4px 14px rgba(53, 112, 150, 0.06);
-  --glow-halo-md: 0 0 0 1px rgba(53, 112, 150, 0.16), 0 6px 20px rgba(53, 112, 150, 0.12);
-  --glow-halo-lg: 0 0 0 1px rgba(53, 112, 150, 0.24), 0 8px 26px rgba(53, 112, 150, 0.18);
+  --glow-edge-1: rgba(53, 112, 150, 0.28);
+  --glow-edge-2: rgba(69, 174, 227, 0.18);
+  --glow-edge-3: rgba(24, 24, 27, 0.07);
+  --glow-halo-sm: 0 0 0 1px rgba(53, 112, 150, 0.05), 0 2px 10px rgba(53, 112, 150, 0.04);
+  --glow-halo-md: 0 0 0 1px rgba(53, 112, 150, 0.15), 0 6px 18px rgba(53, 112, 150, 0.11);
+  --glow-halo-lg: 0 0 0 1px rgba(53, 112, 150, 0.24), 0 8px 24px rgba(53, 112, 150, 0.17);
   --glow-input-border: #c5d6e0;
 
   /* Light-Mode Status Glow Tokens */
@@ -291,7 +291,14 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  transition: background-color 180ms ease, color 180ms ease;
+}
+
+/* Atomic Light <-> Dark mode switch: prevents stale/desynced color transitions */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
 }
 
 h1,
@@ -346,8 +353,11 @@ select option {
    ============================================================================ */
 
 .glow-border {
-  position: relative;
   transition: box-shadow 200ms ease, background-color 200ms ease, border-color 200ms ease, transform 180ms ease;
+}
+
+.glow-border:not(.absolute):not(.fixed):not(.sticky) {
+  position: relative;
 }
 
 @supports ((-webkit-mask-composite: xor) or (mask-composite: exclude)) {
@@ -374,9 +384,9 @@ select option {
   }
 }
 
-/* Level 1 — Subtle: 60% gradient edge, no outer halo (large containers, filter panels, empty states) */
+/* Level 1 — Subtle: quiet edge, no outer halo (large containers, filter panels, empty states) */
 .glow-1::before {
-  opacity: 0.6;
+  opacity: 0.34;
 }
 .glow-1 {
   box-shadow: var(--shadow-card);
@@ -385,12 +395,12 @@ select option {
   box-shadow: var(--glow-halo-sm);
 }
 .glow-1.glow-hover:hover::before {
-  opacity: 0.92;
+  opacity: 0.78;
 }
 
-/* Level 2 — Medium: full gradient edge + soft outer halo (KPI cards, charts, tables, forms, modals) */
+/* Level 2 — Calm Medium: restrained resting edge + whisper halo; elevates clearly on hover */
 .glow-2::before {
-  opacity: 0.88;
+  opacity: 0.54;
 }
 .glow-2 {
   box-shadow: var(--glow-halo-sm);
@@ -399,10 +409,10 @@ select option {
   box-shadow: var(--glow-halo-md);
 }
 .glow-2.glow-hover:hover::before {
-  opacity: 1;
+  opacity: 0.96;
 }
 
-/* Level 3 — Strong: full gradient edge + pronounced halo (active nav, selected tabs/chips, TODAY, primary CTAs) */
+/* Level 3 — Strong: full focal glow (active nav, selected tabs/chips, TODAY column, primary CTAs) */
 .glow-3::before {
   opacity: 1;
 }
@@ -509,7 +519,7 @@ select option {
 }
 
 /* Single-edge L1 gradient hairlines (sidebar right edge, top header bottom edge, footer top edge) */
-.glow-edge-r {
+.glow-edge-r:not(.absolute):not(.fixed):not(.sticky) {
   position: relative;
 }
 .glow-edge-r::after {
@@ -526,12 +536,12 @@ select option {
     var(--glow-edge-3) 65%,
     var(--glow-edge-2) 100%
   );
-  opacity: 0.65;
+  opacity: 0.36;
   pointer-events: none;
   z-index: 3;
 }
 
-.glow-edge-b {
+.glow-edge-b:not(.absolute):not(.fixed):not(.sticky) {
   position: relative;
 }
 .glow-edge-b::after {
@@ -548,12 +558,12 @@ select option {
     var(--glow-edge-3) 70%,
     var(--glow-edge-2) 100%
   );
-  opacity: 0.6;
+  opacity: 0.34;
   pointer-events: none;
   z-index: 3;
 }
 
-.glow-edge-t {
+.glow-edge-t:not(.absolute):not(.fixed):not(.sticky) {
   position: relative;
 }
 .glow-edge-t::before {
@@ -607,7 +617,7 @@ select option {
     -webkit-mask-composite: xor;
     mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     mask-composite: exclude;
-    opacity: 0.85;
+    opacity: 0.48;
     pointer-events: none;
     z-index: 2;
     transition: opacity 200ms ease;
@@ -642,14 +652,14 @@ select option {
     -webkit-mask-composite: xor;
     mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     mask-composite: exclude;
-    opacity: 0.58;
+    opacity: 0.34;
     pointer-events: none;
     z-index: 2;
     transition: opacity 200ms ease;
   }
 }
 
-/* KPI Cards: Level 2 default -> Level 3 on hover */
+/* KPI Cards: Level 2 calm default -> Level 3 on hover */
 .card-kpi {
   position: relative;
   background-color: var(--surface);
@@ -677,7 +687,7 @@ select option {
     -webkit-mask-composite: xor;
     mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     mask-composite: exclude;
-    opacity: 0.9;
+    opacity: 0.56;
     pointer-events: none;
     z-index: 2;
     transition: opacity 200ms ease;
@@ -689,7 +699,7 @@ select option {
 }
 
 .card-kpi:hover::before {
-  opacity: 1;
+  opacity: 0.96;
 }
 
 /* Raised sub-cards (pillars, stat strips, muted boxes): Level 1 subtle -> hover Level 2 */
@@ -719,7 +729,7 @@ select option {
     -webkit-mask-composite: xor;
     mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     mask-composite: exclude;
-    opacity: 0.6;
+    opacity: 0.34;
     pointer-events: none;
     z-index: 2;
     transition: opacity 200ms ease;
@@ -728,10 +738,13 @@ select option {
 
 /* Modals, Drawers & Dropdown Popovers: Level 2 medium */
 .popover-surface {
-  position: relative;
   background-color: var(--surface-2);
   border: 1px solid var(--border-strong);
   box-shadow: var(--glow-halo-sm), var(--shadow-popover);
+}
+
+.popover-surface:not(.absolute):not(.fixed):not(.sticky) {
+  position: relative;
 }
 
 @supports ((-webkit-mask-composite: xor) or (mask-composite: exclude)) {
@@ -834,7 +847,7 @@ select option {
     -webkit-mask-composite: xor;
     mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     mask-composite: exclude;
-    opacity: 0.55;
+    opacity: 0.34;
     pointer-events: none;
     z-index: 2;
     transition: opacity 200ms ease;
@@ -848,7 +861,7 @@ select option {
 }
 
 .btn-secondary-dark:hover:not(:disabled)::before {
-  opacity: 0.95;
+  opacity: 0.85;
 }
 
 .btn-secondary-dark:active:not(:disabled) {
@@ -870,7 +883,7 @@ select option {
   transition: border-color 200ms ease, box-shadow 200ms ease, background-color 200ms ease;
 }
 
-[data-theme="light"] .input-dark {
+html[data-theme="light"] .input-dark {
   background-color: var(--surface);
 }
 
@@ -1002,7 +1015,7 @@ select option {
     -webkit-mask-composite: xor;
     mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     mask-composite: exclude;
-    opacity: 0.52;
+    opacity: 0.32;
     pointer-events: none;
     z-index: 2;
     transition: opacity 200ms ease;
@@ -1016,7 +1029,7 @@ select option {
 }
 
 .chip-filter:hover::before {
-  opacity: 0.92;
+  opacity: 0.82;
 }
 
 .chip-filter:active {

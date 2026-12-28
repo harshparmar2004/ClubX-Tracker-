@@ -34,6 +34,7 @@ import {
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
+import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { AddVerifyAccountCard } from "@/components/settings/AddVerifyAccountCard";
 import { EditPageDrawer } from "@/components/settings/EditPageDrawer";
 import { SecurityLogsPanel } from "@/components/settings/SecurityLogsPanel";
@@ -48,11 +49,7 @@ import type {
 } from "@/lib/db/types";
 import { formatDateShort, formatRelativeTime } from "@/lib/format";
 import type { AccountPermissionsReport } from "@/lib/instagram/types";
-import {
-  formatHourLabel12h,
-  getCycleWindowForMonth,
-  getPartsInTimezone,
-} from "@/lib/metrics/timezone";
+import { formatHourLabel12h } from "@/lib/metrics/timezone";
 
 type TabId = "meta" | "accounts" | "sync" | "alerts" | "team" | "security";
 
@@ -61,19 +58,6 @@ interface EnrichedPage extends PageSafe {
   effective_story_min: number;
   effective_reel_min: number;
 }
-
-const COMMON_TIMEZONES: Array<{ value: string; label: string }> = [
-  { value: "Asia/Kolkata", label: "IST — Asia/Kolkata (UTC+5:30)" },
-  { value: "Asia/Dubai", label: "GST — Asia/Dubai (UTC+4:00)" },
-  { value: "Asia/Singapore", label: "SGT — Asia/Singapore (UTC+8:00)" },
-  { value: "Europe/London", label: "UK — Europe/London" },
-  { value: "Europe/Paris", label: "CET — Europe/Paris" },
-  { value: "America/New_York", label: "US Eastern — America/New_York" },
-  { value: "America/Chicago", label: "US Central — America/Chicago" },
-  { value: "America/Denver", label: "US Mountain — America/Denver" },
-  { value: "America/Los_Angeles", label: "US Pacific — America/Los_Angeles" },
-  { value: "UTC", label: "UTC (Universal Time)" },
-];
 
 const CUTOFF_HOUR_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 18, label: "6:00 PM" },
@@ -134,14 +118,14 @@ function SettingsContent() {
   const [copiedRedirect, setCopiedRedirect] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
 
-  // Sync Rules form state
+  // Sync Rules form state (backend manages timezone, calendar month, grace buffer & sync frequency)
   const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [dailyCutoffHour, setDailyCutoffHour] = useState(22);
   const [managerReviewTime, setManagerReviewTime] = useState("22:30");
-  const [graceHours, setGraceHours] = useState(0);
   const [syncFrequency, setSyncFrequency] = useState(60);
   const [defaultStoryMin, setDefaultStoryMin] = useState(15);
   const [defaultReelMin, setDefaultReelMin] = useState(2);
+  const [defaultPostMin, setDefaultPostMin] = useState(0);
   const [overrides, setOverrides] = useState<
     Record<
       string,
@@ -178,8 +162,10 @@ function SettingsContent() {
   // Super Admin access form
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteName, setInviteName] = useState("");
+  const [invitePassword, setInvitePassword] = useState("");
   const [inviting, setInviting] = useState(false);
   const [copiedAdminEmail, setCopiedAdminEmail] = useState<string | null>(null);
+  const [resettingAdminId, setResettingAdminId] = useState<string | null>(null);
 
   // Add / Connect Account side panel
   const [connectDrawerOpen, setConnectDrawerOpen] = useState(false);
@@ -238,10 +224,10 @@ function SettingsContent() {
       setTimezone(cfg.timezone);
       setDailyCutoffHour(cfg.daily_cutoff_hour ?? 22);
       setManagerReviewTime(cfg.manager_review_time || "22:30");
-      setGraceHours(cfg.day_grace_hours);
       setSyncFrequency(cfg.sync_frequency_minutes);
       setDefaultStoryMin(cfg.default_story_min);
       setDefaultReelMin(cfg.default_reel_min);
+      setDefaultPostMin(cfg.default_post_min ?? 0);
       setAlertRules(cfg.alert_rules);
       setSavedAlertRules(cfg.alert_rules);
 
@@ -543,14 +529,11 @@ function SettingsContent() {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          timezone,
           daily_cutoff_hour: Number(dailyCutoffHour),
           manager_review_time: managerReviewTime,
-          day_grace_hours: Number(graceHours),
-          month_start_day: 1,
-          sync_frequency_minutes: Number(syncFrequency),
           default_story_min: Number(defaultStoryMin),
           default_reel_min: Number(defaultReelMin),
+          default_post_min: Number(defaultPostMin),
           page_overrides,
         }),
       });
@@ -595,6 +578,7 @@ function SettingsContent() {
         body: JSON.stringify({
           email: inviteEmail,
           name: inviteName,
+          password: invitePassword.trim() || undefined,
         }),
       });
       const data = await res.json();
@@ -602,11 +586,12 @@ function SettingsContent() {
       const count = Number(data.addedCount || 1);
       setInviteEmail("");
       setInviteName("");
+      setInvitePassword("");
       showToast(
         "success",
         count > 1
           ? `Granted Super Admin access to ${count} email addresses.`
-          : `Granted Super Admin access to ${data.profile.email}.`
+          : `Granted Super Admin access to ${data.profile.email}. They can now sign in on /login.`
       );
       await loadAll();
     } catch (err) {
@@ -619,10 +604,43 @@ function SettingsContent() {
     }
   };
 
+  const handleSetAdminPassword = async (profile: Profile) => {
+    const nextPassword = window.prompt(
+      `Set login password for ${profile.name} (${profile.email}) — minimum 8 characters:`
+    );
+    if (nextPassword === null) return;
+    if (nextPassword.trim().length < 8) {
+      showToast("error", "Password must be at least 8 characters.");
+      return;
+    }
+    setResettingAdminId(profile.id);
+    try {
+      const res = await fetch(`/api/settings/team/${profile.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: nextPassword.trim() }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || "Unable to update password");
+      showToast(
+        "success",
+        `Password updated for ${profile.email}. They can sign in immediately on /login.`
+      );
+      await loadAll();
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Unable to update password"
+      );
+    } finally {
+      setResettingAdminId(null);
+    }
+  };
+
   const handleRevokeSuperAdmin = async (profile: Profile) => {
     if (
       !window.confirm(
-        `Revoke Super Admin access for ${profile.name} (${profile.email})? They will immediately lose access to PageTracker.`
+        `Revoke Super Admin access for ${profile.name} (${profile.email})? They will immediately lose access to ClubX Tracker.`
       )
     ) {
       return;
@@ -660,14 +678,10 @@ function SettingsContent() {
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="font-display text-lg font-bold tracking-tight text-fg">
-          Settings
-        </h1>
-        <p className="mt-0.5 text-xs text-fg-muted">
-          Configure your single Meta developer app, connected Instagram pages, daily targets, and private Super Admin access.
-        </p>
-      </div>
+      <PageHeaderBar
+        title="Settings"
+        subtitle="Meta developer app, connected Instagram pages, daily targets & private Super Admin access"
+      />
 
       {!isAdmin && (
         <div className="glow-border glow-warning flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning-border bg-warning-soft px-4 py-3 text-xs text-warning">
@@ -1138,29 +1152,17 @@ function SettingsContent() {
         </div>
       )}
 
-      {/* TAB 3: SYNC RULES */}
-      {tab === "sync" && (() => {
-        const nowParts = getPartsInTimezone(new Date(), timezone);
-        const curCal = getCycleWindowForMonth(
-          nowParts.year,
-          nowParts.month,
-          1,
-          timezone
-        );
-        const nextM = nowParts.month === 12 ? 1 : nowParts.month + 1;
-        const nextY = nowParts.month === 12 ? nowParts.year + 1 : nowParts.year;
-        const nextCal = getCycleWindowForMonth(nextY, nextM, 1, timezone);
-
-        return (
+      {/* TAB 3: SYNC RULES (Simplified — backend handles timezone, calendar cycle, grace buffer & cron frequency) */}
+      {tab === "sync" && (
         <form onSubmit={handleSaveSyncRules} className="space-y-5">
           <div className="card-surface overflow-hidden">
             <div className="glow-edge-b flex flex-col gap-2 border-b border-border bg-surface-2 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h2 className="font-display text-[15px] font-bold tracking-tight text-fg">
-                  Daily Window, Calendar Month &amp; Target Minimums
+                  Daily Targets &amp; Posting Cutoff
                 </h2>
                 <p className="mt-0.5 text-xs text-fg-muted">
-                  24-hour day cycle starting at 12:00 AM with real Calendar Month &amp; Year alignment (auto-adjusts 28/29/30/31 days).
+                  Configure daily posting minimums and deadline. Calendar month alignment, timezone, and background syncs run automatically in the backend.
                 </p>
               </div>
               <span className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border border-primary-border bg-primary-soft px-3 py-1 text-[11px] font-semibold text-primary-light whitespace-nowrap sm:self-center">
@@ -1168,106 +1170,56 @@ function SettingsContent() {
               </span>
             </div>
 
-            <div className="space-y-4 p-5">
-              {/* Live 24-Hour Daily & Calendar Month Schedule Strip */}
-              <div className="card-muted p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[10.5px] font-bold uppercase tracking-wider text-fg-subtle">
-                    Active Daily &amp; Monthly Schedule ({timezone === "Asia/Kolkata" ? "Indian Standard Time · IST" : timezone})
-                  </div>
-                  <span className="text-[11px] font-medium tabular-nums text-fg-muted">
-                    Calendar Year {nowParts.year} &middot; Next:{" "}
-                    <strong className="font-semibold text-fg">
-                      {nextCal.label}
-                    </strong>{" "}
-                    ({nextCal.totalDays}d)
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-                  <div className="glow-border glow-1 rounded-lg border border-border bg-surface px-3 py-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-fg-subtle">
-                      Day Starts
-                    </div>
-                    <div className="mt-0.5 text-xs font-bold tabular-nums text-fg">
-                      12:00 AM
-                    </div>
-                    <div className="text-[10.5px] text-fg-muted">Midnight</div>
-                  </div>
-                  <div className="glow-border glow-2 rounded-lg border border-primary-border bg-primary-soft px-3 py-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-primary-light">
-                      Posting Cutoff
-                    </div>
-                    <div className="mt-0.5 text-xs font-bold tabular-nums text-fg">
-                      {formatHourLabel12h(dailyCutoffHour)}
-                    </div>
-                    <div className="text-[10.5px] text-primary-light">
-                      {defaultStoryMin} {defaultStoryMin === 1 ? "story" : "stories"} + {defaultReelMin}{" "}
-                      {defaultReelMin === 1 ? "reel" : "reels"} due
-                    </div>
-                  </div>
-                  <div className="glow-border glow-1 rounded-lg border border-border bg-surface px-3 py-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-fg-subtle">
-                      Concluded &amp; Locked
-                    </div>
-                    <div className="mt-0.5 text-xs font-bold tabular-nums text-fg">
-                      {graceHours === 0
-                        ? formatHourLabel12h(dailyCutoffHour)
-                        : `${formatHourLabel12h((dailyCutoffHour + graceHours) % 24 || 24)}`}
-                    </div>
-                    <div className="text-[10.5px] text-fg-muted">
-                      {graceHours === 0
-                        ? "Immediate at cutoff"
-                        : `+${graceHours}h grace buffer`}
-                    </div>
-                  </div>
-                  <div className="glow-border glow-success rounded-lg border border-success-border bg-success-soft px-3 py-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-success">
-                      Manager Check
-                    </div>
-                    <div className="mt-0.5 text-xs font-bold tabular-nums text-fg">
-                      {formatHourLabel12h(managerReviewTime)}
-                    </div>
-                    <div className="text-[10.5px] text-success">
-                      Final scorecard ready
-                    </div>
-                  </div>
-                  <div className="glow-border glow-1 col-span-2 rounded-lg border border-border bg-surface px-3 py-2 sm:col-span-1">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-fg-subtle">
-                      Calendar Month
-                    </div>
-                    <div className="mt-0.5 text-xs font-bold tabular-nums text-fg">
-                      {curCal.label}
-                    </div>
-                    <div className="text-[10.5px] tabular-nums text-fg-muted">
-                      {curCal.startDateKey.slice(5)} &rarr; {curCal.endDateKey.slice(5)} ({curCal.totalDays}d)
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Row 1: Timezone, Cutoff, Manager Check, Grace Buffer */}
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="p-5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-fg">
-                    Timezone (24h Day Basis)
+                    Daily Stories Minimum
                   </label>
-                  <select
+                  <input
+                    type="number"
+                    min={0}
                     disabled={!isAdmin}
-                    value={timezone}
-                    onChange={(e) => setTimezone(e.target.value)}
-                    className="input-dark w-full rounded-lg px-3 py-2 text-xs disabled:opacity-50"
-                  >
-                    {COMMON_TIMEZONES.map((tz) => (
-                      <option key={tz.value} value={tz.value}>
-                        {tz.label}
-                      </option>
-                    ))}
-                  </select>
+                    value={defaultStoryMin}
+                    onChange={(e) => setDefaultStoryMin(Number(e.target.value))}
+                    className="input-dark w-full rounded-lg px-3 py-2 text-xs tabular-nums disabled:opacity-50"
+                  />
                 </div>
 
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-fg">
-                    Daily Posting Cutoff (Deadline)
+                    Daily Reels Minimum
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={!isAdmin}
+                    value={defaultReelMin}
+                    onChange={(e) => setDefaultReelMin(Number(e.target.value))}
+                    className="input-dark w-full rounded-lg px-3 py-2 text-xs tabular-nums disabled:opacity-50"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 flex items-center justify-between gap-1 text-xs font-semibold text-fg">
+                    <span>Posts / Carousels</span>
+                    <span className="text-[10px] font-normal text-fg-subtle">
+                      0 = Optional
+                    </span>
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={!isAdmin}
+                    value={defaultPostMin}
+                    onChange={(e) => setDefaultPostMin(Number(e.target.value))}
+                    className="input-dark w-full rounded-lg px-3 py-2 text-xs tabular-nums disabled:opacity-50"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-fg">
+                    Daily Posting Cutoff
                   </label>
                   <select
                     disabled={!isAdmin}
@@ -1299,79 +1251,6 @@ function SettingsContent() {
                       </option>
                     ))}
                   </select>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-fg">
-                    Grace Buffer After Cutoff (hrs)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={12}
-                    disabled={!isAdmin}
-                    value={graceHours}
-                    onChange={(e) => setGraceHours(Number(e.target.value))}
-                    className="input-dark w-full rounded-lg px-3 py-2 text-xs tabular-nums disabled:opacity-50"
-                  />
-                </div>
-              </div>
-
-              {/* Row 2: Calendar Month Alignment, Sync Frequency, Story Min, Reel Min */}
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-fg">
-                    Monthly Cycle (Calendar)
-                  </label>
-                  <div className="flex w-full items-center justify-between rounded-lg border border-border-strong bg-surface-2 px-3 py-2 text-xs font-medium text-fg">
-                    <span>Calendar Month (1st &rarr; End)</span>
-                    <span className="rounded border border-primary-border bg-primary-soft px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-primary-light">
-                      {curCal.totalDays}d
-                    </span>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-fg">
-                    Sync Frequency (minutes)
-                  </label>
-                  <input
-                    type="number"
-                    min={15}
-                    max={1440}
-                    disabled={!isAdmin}
-                    value={syncFrequency}
-                    onChange={(e) => setSyncFrequency(Number(e.target.value))}
-                    className="input-dark w-full rounded-lg px-3 py-2 text-xs tabular-nums disabled:opacity-50"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-fg">
-                    Global Daily Story Minimum
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    disabled={!isAdmin}
-                    value={defaultStoryMin}
-                    onChange={(e) => setDefaultStoryMin(Number(e.target.value))}
-                    className="input-dark w-full rounded-lg px-3 py-2 text-xs tabular-nums disabled:opacity-50"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-fg">
-                    Global Daily Reel Minimum
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    disabled={!isAdmin}
-                    value={defaultReelMin}
-                    onChange={(e) => setDefaultReelMin(Number(e.target.value))}
-                    className="input-dark w-full rounded-lg px-3 py-2 text-xs tabular-nums disabled:opacity-50"
-                  />
                 </div>
               </div>
             </div>
@@ -1490,8 +1369,7 @@ function SettingsContent() {
             )}
           </div>
         </form>
-        );
-      })()}
+      )}
 
       {/* TAB 4: ALERTS */}
       {tab === "alerts" && (() => {
@@ -1919,7 +1797,7 @@ function SettingsContent() {
                 <div className="p-5 space-y-3.5">
                   <div className="card-muted p-4 space-y-3">
                     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-                      <div className="lg:col-span-7">
+                      <div className="lg:col-span-5">
                         <div className="mb-1.5 flex items-center justify-between gap-2">
                           <label
                             htmlFor="super-admin-emails"
@@ -1928,7 +1806,7 @@ function SettingsContent() {
                             Authorized Email Address(es)
                           </label>
                           <span className="text-[10.5px] font-medium text-fg-subtle">
-                            1 email or comma-separated list
+                            1 email or comma-separated
                           </span>
                         </div>
                         <div className="relative">
@@ -1940,13 +1818,13 @@ function SettingsContent() {
                             autoComplete="off"
                             value={inviteEmail}
                             onChange={(e) => setInviteEmail(e.target.value)}
-                            placeholder="e.g. harsh@company.com, partner@company.com"
+                            placeholder="e.g. harsh@company.com, manager@company.com"
                             className="input-dark w-full rounded-lg py-2 pl-9 pr-3 text-xs"
                           />
                         </div>
                       </div>
 
-                      <div className="lg:col-span-5">
+                      <div className="lg:col-span-3">
                         <div className="mb-1.5 flex items-center justify-between gap-2">
                           <label
                             htmlFor="super-admin-name"
@@ -1955,7 +1833,7 @@ function SettingsContent() {
                             Name / Label
                           </label>
                           <span className="text-[10.5px] text-fg-subtle">
-                            {isMultiEmail ? "Auto-derived per email" : "Optional"}
+                            {isMultiEmail ? "Auto" : "Optional"}
                           </span>
                         </div>
                         <div className="relative">
@@ -1969,10 +1847,36 @@ function SettingsContent() {
                             onChange={(e) => setInviteName(e.target.value)}
                             placeholder={
                               isMultiEmail
-                                ? "Auto-filled from each email ID"
+                                ? "Auto-filled"
                                 : "e.g. Harsh Parmar"
                             }
                             className="input-dark w-full rounded-lg py-2 pl-9 pr-3 text-xs disabled:opacity-50"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="lg:col-span-4">
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="super-admin-password"
+                            className="text-xs font-semibold text-fg"
+                          >
+                            Login Password
+                          </label>
+                          <span className="text-[10.5px] text-fg-subtle">
+                            Min 8 chars
+                          </span>
+                        </div>
+                        <div className="relative">
+                          <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
+                          <input
+                            id="super-admin-password"
+                            type="password"
+                            autoComplete="new-password"
+                            value={invitePassword}
+                            onChange={(e) => setInvitePassword(e.target.value)}
+                            placeholder="Set login password (min 8 chars)"
+                            className="input-dark w-full rounded-lg py-2 pl-9 pr-3 text-xs"
                           />
                         </div>
                       </div>
@@ -2048,7 +1952,7 @@ function SettingsContent() {
                     </span>
                   </div>
                   <p className="mt-0.5 text-xs text-fg-muted">
-                    Only these email addresses can sign in and access PageTracker. Revoking removes access immediately.
+                    Only these email addresses can sign in and access ClubX Tracker. Revoking removes access immediately.
                   </p>
                 </div>
 
@@ -2136,34 +2040,73 @@ function SettingsContent() {
                           </td>
 
                           <td className="px-4 py-3.5">
-                            {prof.status === "active" ? (
-                              <span className="inline-flex items-center gap-1.5 rounded-full border border-success-border bg-success-soft px-2.5 py-0.5 text-[11px] font-semibold text-success glow-chip-success">
-                                <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                                Active
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5 rounded-full border border-warning-border bg-warning-soft px-2.5 py-0.5 text-[11px] font-semibold text-warning glow-chip-warning">
-                                <span className="h-1.5 w-1.5 rounded-full bg-warning" />
-                                Pre-Authorized
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {prof.status === "active" ? (
+                                <span className="inline-flex items-center gap-1.5 rounded-full border border-success-border bg-success-soft px-2.5 py-0.5 text-[11px] font-semibold text-success glow-chip-success">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                                  Active
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 rounded-full border border-warning-border bg-warning-soft px-2.5 py-0.5 text-[11px] font-semibold text-warning glow-chip-warning">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+                                  Pre-Authorized
+                                </span>
+                              )}
+                              {prof.has_password ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-fg-muted">
+                                  <KeyRound className="h-2.5 w-2.5 text-primary-light" />
+                                  Password Set
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-fg-subtle">
+                                  No Password Set
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           <td className="px-5 py-3.5 text-right">
                             {isSelf ? (
-                              <span className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-fg-muted">
-                                <Lock className="h-3 w-3 text-fg-subtle" />
-                                Current Session
-                              </span>
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={resettingAdminId === prof.id}
+                                  onClick={() => handleSetAdminPassword(prof)}
+                                  className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                                >
+                                  <KeyRound className="h-3 w-3" />
+                                  {resettingAdminId === prof.id ? "Saving..." : "Set PW"}
+                                </button>
+                                <span className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-fg-muted">
+                                  <Lock className="h-3 w-3 text-fg-subtle" />
+                                  You
+                                </span>
+                              </div>
                             ) : isAdmin ? (
-                              <button
-                                type="button"
-                                onClick={() => handleRevokeSuperAdmin(prof)}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-danger-border bg-danger-soft px-2.5 py-1.5 text-[11.5px] font-semibold text-danger transition-colors duration-150 hover:bg-danger hover:text-on-accent"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                Revoke
-                              </button>
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={resettingAdminId === prof.id}
+                                  onClick={() => handleSetAdminPassword(prof)}
+                                  title="Assign or update login password for this Super Admin"
+                                  className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold"
+                                >
+                                  <KeyRound className="h-3 w-3" />
+                                  {resettingAdminId === prof.id
+                                    ? "Saving..."
+                                    : prof.has_password
+                                      ? "Change PW"
+                                      : "Set PW"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRevokeSuperAdmin(prof)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-danger-border bg-danger-soft px-2.5 py-1.5 text-[11.5px] font-semibold text-danger transition-colors duration-150 hover:bg-danger hover:text-on-accent"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Revoke
+                                </button>
+                              </div>
                             ) : null}
                           </td>
                         </tr>

@@ -15,6 +15,7 @@ import {
   fetchRecentMedia,
   fetchReelInsights,
 } from "@/lib/instagram/client";
+import { isTrackableFeedMedia } from "@/lib/metrics/media";
 import { getDayWindowUtc } from "@/lib/metrics/timezone";
 import { computeDayForPage } from "./close-day";
 
@@ -85,6 +86,7 @@ export async function runAdminBackfill(
         id: m.id,
         page_id: page.id,
         media_product_type: m.media_product_type,
+        media_type: m.media_type ?? null,
         posted_at: m.timestamp,
         permalink: m.permalink,
         caption: m.caption,
@@ -92,7 +94,7 @@ export async function runAdminBackfill(
     );
 
     for (const item of mediaInDay) {
-      if (item.media_product_type !== "REELS") continue;
+      if (!isTrackableFeedMedia(item)) continue;
       try {
         const insights = await fetchReelInsights(item.id, accessToken);
         await insertMediaSnapshot(adminCtx, {
@@ -133,6 +135,7 @@ export async function runAdminBackfill(
     graceHours: config.day_grace_hours,
     defaultStoryMin: config.default_story_min,
     defaultReelMin: config.default_reel_min,
+    defaultPostMin: config.default_post_min,
   });
 
   // Backfill explicitly overrides a locked record via allowBackfill: true

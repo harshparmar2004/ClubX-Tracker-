@@ -6,10 +6,12 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   CalendarRange,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   ExternalLink,
   FileBarChart2,
@@ -24,6 +26,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { ModalDrawer } from "@/components/ui/ModalDrawer";
 import { ProgressBar } from "@/components/ui/ProgressBar";
@@ -34,7 +37,7 @@ import {
 } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
 import { PageStatusChip } from "@/components/ui/StatusChip";
-import type { DailyStatus, PageSafe, Story } from "@/lib/db/types";
+import type { ContentKind, DailyStatus, PageSafe, Story } from "@/lib/db/types";
 import {
   extractReelShortCode,
   formatCompact,
@@ -44,6 +47,11 @@ import {
   formatRelativeTime,
 } from "@/lib/format";
 import type { PageCycleMetrics } from "@/lib/metrics/analytics";
+import {
+  formatPostsCarouselsSummary,
+  getContentKindLabel,
+} from "@/lib/metrics/media";
+import { buildWeeklyBehindReport } from "@/lib/format-report";
 import { addDaysToDateKey } from "@/lib/metrics/timezone";
 
 interface DayCellData {
@@ -53,10 +61,14 @@ interface DayCellData {
   story_min: number;
   reels_count: number;
   reel_min: number;
+  posts_count?: number;
+  carousels_count?: number;
+  single_posts_count?: number;
   status: DailyStatus;
   work_pct: number | null;
   reel_views: number | null;
   reels?: DayReelLinkItem[];
+  posts?: DayReelLinkItem[];
 }
 
 interface PageRow extends PageSafe {
@@ -87,6 +99,9 @@ interface PageRow extends PageSafe {
     totalStoriesTarget: number;
     totalReels: number;
     totalReelsTarget: number;
+    totalPosts?: number;
+    totalCarousels?: number;
+    totalSinglePosts?: number;
     reelViews7d: number | null;
   };
   cycle: PageCycleMetrics;
@@ -176,6 +191,14 @@ export default function WeeklyTrackingPage() {
   const [timezone, setTimezone] = useState("America/New_York");
 
   const [viewMode, setViewMode] = useState<"matrix" | "grid">("matrix");
+  const [copiedBehind, setCopiedBehind] = useState(false);
+
+  // Auto-select Mobile-First Cards view on narrow screens (< 768px) for 10:30 PM phone checks
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setViewMode("grid");
+    }
+  }, []);
   const [query, setQuery] = useState("");
   const [ownerFilter, setOwnerFilter] = useState("");
   const [selectedPageIds, setSelectedPageIds] = useState<string[]>([]);
@@ -199,6 +222,17 @@ export default function WeeklyTrackingPage() {
       posted_at: string;
       permalink: string | null;
       caption: string | null;
+      content_kind?: ContentKind;
+      views: number | null;
+      reach: number | null;
+      likes: number | null;
+    }>;
+    posts: Array<{
+      id: string;
+      posted_at: string;
+      permalink: string | null;
+      caption: string | null;
+      content_kind?: ContentKind;
       views: number | null;
       reach: number | null;
       likes: number | null;
@@ -457,7 +491,11 @@ export default function WeeklyTrackingPage() {
       { cache: "no-store" }
     );
     const d = await res.json();
-    setCellDetail({ stories: d.stories || [], reels: d.reels || [] });
+    setCellDetail({
+      stories: d.stories || [],
+      reels: d.reels || [],
+      posts: d.posts || [],
+    });
   };
 
   const handleExportCsv = () => {
@@ -470,6 +508,7 @@ export default function WeeklyTrackingPage() {
       "WoW Delta %",
       "7-Day Stories",
       "7-Day Reels",
+      "7-Day Carousels & Posts",
       `Monthly Views (${cycleLabel})`,
     ];
 
@@ -479,7 +518,7 @@ export default function WeeklyTrackingPage() {
       p.owner_label,
       ...(p.last7Days ?? []).map((d) =>
         d.work_pct !== null
-          ? `${d.work_pct}% (${d.stories_count}s/${d.reels_count}r)`
+          ? `${d.work_pct}% (${d.stories_count} Stories / ${d.reels_count} Reels${(d.posts_count ?? 0) > 0 ? ` / ${formatPostsCarouselsSummary(d.carousels_count ?? 0, d.single_posts_count ?? 0)}` : ""})`
           : "Incomplete"
       ),
       p.last7Summary?.completionPct !== null &&
@@ -492,6 +531,7 @@ export default function WeeklyTrackingPage() {
         : "",
       String(p.last7Summary?.totalStories ?? 0),
       String(p.last7Summary?.totalReels ?? 0),
+      String(p.last7Summary?.totalPosts ?? 0),
       p.cycle?.cycleReelViews !== null && p.cycle?.cycleReelViews !== undefined
         ? String(p.cycle.cycleReelViews)
         : "",
@@ -507,9 +547,43 @@ export default function WeeklyTrackingPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `pagetracker-weekly-${last7Dates[0] || "week"}-to-${endDate || todayKey}.csv`;
+    a.download = `clubx-tracker-weekly-${last7Dates[0] || "week"}-to-${endDate || todayKey}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const weeklyBehindCount = filtered.filter(
+    (p) =>
+      (p.last7Summary?.daysMissed ?? 0) > 0 ||
+      (p.last7Summary?.completionPct !== null &&
+        p.last7Summary?.completionPct !== undefined &&
+        p.last7Summary.completionPct < 80)
+  ).length;
+
+  const handleCopyWeeklyBehind = async () => {
+    const text = buildWeeklyBehindReport({
+      startDateKey: last7Dates[0] || "",
+      endDateKey: endDate || todayKey,
+      fleetRatePct: fleet7d.rate7d,
+      rows: filtered.map((p) => ({
+        city_name: p.city_name,
+        username: p.username,
+        owner_label: p.owner_label,
+        completion_pct: p.last7Summary?.completionPct ?? null,
+        days_complete: p.last7Summary?.daysComplete ?? 0,
+        countable_days: p.last7Summary?.countableDays ?? 0,
+        days_missed: p.last7Summary?.daysMissed ?? 0,
+        total_stories: p.last7Summary?.totalStories ?? 0,
+        total_reels: p.last7Summary?.totalReels ?? 0,
+      })),
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedBehind(true);
+      setTimeout(() => setCopiedBehind(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   if (!pages) return <PageSkeleton />;
@@ -533,20 +607,18 @@ export default function WeeklyTrackingPage() {
 
   return (
     <div className="space-y-4">
-      {/* 1. Header + Week Navigation + View Switcher + CSV Export */}
-      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-lg font-semibold tracking-tight text-fg">
-              Weekly Tracking
-            </h1>
-            <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-fg-muted">
+      {/* 1. Header + Week Navigation + View Switcher + CSV Export (unified 64px top navbar) */}
+      <PageHeaderBar
+        title="Weekly Tracking"
+        badges={
+          <>
+            <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-fg-muted">
               <CalendarRange className="h-3 w-3 text-primary" />
               {rangeLabel}
             </span>
             {fleet7d.wowDelta !== null && (
               <span
-                className={`inline-flex items-center gap-0.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                className={`inline-flex items-center gap-0.5 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold tabular-nums ${
                   fleet7d.wowDelta >= 0
                     ? "glow-chip-success border-success-border bg-success-soft text-success"
                     : "glow-chip-danger border-danger-border bg-danger-soft text-danger"
@@ -561,77 +633,99 @@ export default function WeeklyTrackingPage() {
                 {fleet7d.wowDelta}% vs prior week
               </span>
             )}
-          </div>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            7-day rolling task compliance across {pages.length} Instagram pages &middot; Click any day cell to inspect archived stories &amp; reels
-          </p>
-        </div>
+          </>
+        }
+        subtitle={`7-day rolling compliance across ${pages.length} ${pages.length === 1 ? "page" : "pages"} · Click any day cell for stories & reels`}
+        actions={
+          <>
+            <div className="glow-border glow-1 inline-flex items-center rounded-lg border border-border-strong bg-surface-2 p-0.5">
+              <button
+                type="button"
+                onClick={() => shiftWeek(-7)}
+                className="rounded-md p-1 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
+                title="Previous 7 days"
+                aria-label="Previous week"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={isCurrentWeek}
+                onClick={() => setEndDate(todayKey)}
+                className="px-2 py-0.5 text-[11px] font-semibold text-fg transition-colors duration-150 hover:text-primary-light disabled:text-fg-muted whitespace-nowrap"
+              >
+                {isCurrentWeek ? "Current Week" : "This Week"}
+              </button>
+              <button
+                type="button"
+                disabled={isCurrentWeek}
+                onClick={() => shiftWeek(7)}
+                className="rounded-md p-1 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-35"
+                title="Next 7 days"
+                aria-label="Next week"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Week Prev / Next Navigator */}
-          <div className="glow-border glow-1 inline-flex items-center rounded-lg border border-border-strong bg-surface-2 p-0.5">
-            <button
-              type="button"
-              onClick={() => shiftWeek(-7)}
-              className="rounded-md p-1 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
-              title="Previous 7 days"
-              aria-label="Previous week"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              disabled={isCurrentWeek}
-              onClick={() => setEndDate(todayKey)}
-              className="px-2 py-0.5 text-[11.5px] font-semibold text-fg transition-colors duration-150 hover:text-primary-light disabled:text-fg-muted"
-            >
-              {isCurrentWeek ? "Current Week" : "This Week"}
-            </button>
-            <button
-              type="button"
-              disabled={isCurrentWeek}
-              onClick={() => shiftWeek(7)}
-              className="rounded-md p-1 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-35"
-              title="Next 7 days"
-              aria-label="Next week"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
+            <div className="seg-group inline-flex text-xs">
+              <button
+                type="button"
+                onClick={() => setViewMode("matrix")}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium ${
+                  viewMode === "matrix" ? "seg-item-active" : "seg-item"
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                Matrix
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("grid")}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium ${
+                  viewMode === "grid" ? "seg-item-active" : "seg-item"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Cards
+              </button>
+            </div>
 
-          <div className="seg-group inline-flex text-xs">
             <button
               type="button"
-              onClick={() => setViewMode("matrix")}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${
-                viewMode === "matrix" ? "seg-item-active" : "seg-item"
-              }`}
+              onClick={handleCopyWeeklyBehind}
+              title="Copy WhatsApp / Slack follow-up list for pages below 80% or with missed days"
+              className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
             >
-              <List className="h-3.5 w-3.5" />
-              Matrix
+              {copiedBehind ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-success" />
+                  <span className="text-success">Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-primary-light" />
+                  <span>Copy Behind</span>
+                  {weeklyBehindCount > 0 && (
+                    <span className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-warning">
+                      {weeklyBehindCount}
+                    </span>
+                  )}
+                </>
+              )}
             </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("grid")}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${
-                viewMode === "grid" ? "seg-item-active" : "seg-item"
-              }`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              Cards
-            </button>
-          </div>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
-          >
-            <Download className="h-3.5 w-3.5" />
-            CSV
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="btn-primary-gradient inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              CSV
+            </button>
+          </>
+        }
+      />
 
       {/* 2. Compact 5-Card Weekly Fleet KPI Strip */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
@@ -857,8 +951,8 @@ export default function WeeklyTrackingPage() {
 
           <span className="text-[11px] text-fg-muted">
             Cell: <strong className="text-fg">% done</strong> ·{" "}
-            <span className="tabular-nums">stories·reels</span> ·{" "}
-            <span className="font-semibold text-primary-light">R1↗ R2↗</span> live links
+            <span className="tabular-nums">Stories · Reels · Carousels/Posts</span> ·{" "}
+            <span className="font-semibold text-primary-light">Reel / Carousel / Post</span> live links
           </span>
         </div>
       </div>
@@ -975,12 +1069,22 @@ export default function WeeklyTrackingPage() {
 
                       {/* 7 Spaced, Calm Weekly Day Tiles */}
                       {(p.last7Days ?? []).map((day, idx) => {
+                        const dayPostsCount = day.posts_count ?? 0;
                         const isEmpty =
                           day.work_pct === null &&
                           day.stories_count === 0 &&
-                          day.reels_count === 0;
+                          day.reels_count === 0 &&
+                          dayPostsCount === 0;
                         const cls = cellTheme(day.status, isEmpty, day.is_today);
                         const isLastDay = idx === (p.last7Days?.length ?? 0) - 1;
+                        const postsLabel = formatPostsCarouselsSummary(
+                          day.carousels_count ?? 0,
+                          day.single_posts_count ?? 0
+                        );
+                        const dayMediaLinks = [
+                          ...(day.reels ?? []),
+                          ...(day.posts ?? []),
+                        ];
                         return (
                           <td
                             key={day.date}
@@ -998,8 +1102,8 @@ export default function WeeklyTrackingPage() {
                                   openDayInspector(p, day);
                                 }
                               }}
-                              title={`${p.city_name} (${day.date}): ${day.stories_count}/${day.story_min} stories, ${day.reels_count}/${day.reel_min} reels — ${day.status.toUpperCase()}`}
-                              className={`flex h-[68px] w-full cursor-pointer flex-col items-center justify-center rounded-lg border px-1 py-2 text-center transition-all duration-150 ${cls.card}`}
+                              title={`${p.city_name} (${day.date}): ${day.stories_count}/${day.story_min} Stories, ${day.reels_count}/${day.reel_min} Reels${postsLabel ? `, ${postsLabel}` : ""} — ${day.status.toUpperCase()}`}
+                              className={`flex min-h-[78px] w-full cursor-pointer flex-col items-center justify-center rounded-lg border px-1.5 py-2 text-center transition-all duration-150 ${cls.card}`}
                             >
                               <span
                                 className={`font-display text-[12.5px] font-bold tabular-nums leading-none ${cls.pct}`}
@@ -1007,12 +1111,24 @@ export default function WeeklyTrackingPage() {
                                 {day.work_pct !== null ? `${day.work_pct}%` : "—"}
                               </span>
                               <span
-                                className={`mt-1 text-[10px] font-medium tabular-nums whitespace-nowrap ${cls.sub}`}
+                                className={`mt-1 text-[9.5px] font-medium tabular-nums leading-tight whitespace-nowrap ${cls.sub}`}
                               >
-                                {day.stories_count}s · {day.reels_count}r
+                                {day.stories_count}{" "}
+                                {day.stories_count === 1 ? "Story" : "Stories"}
                               </span>
+                              <span
+                                className={`text-[9.5px] font-medium tabular-nums leading-tight whitespace-nowrap ${cls.sub}`}
+                              >
+                                {day.reels_count}{" "}
+                                {day.reels_count === 1 ? "Reel" : "Reels"}
+                              </span>
+                              {postsLabel && (
+                                <span className="mt-0.5 text-[9px] font-semibold tabular-nums leading-tight text-info whitespace-nowrap">
+                                  +{postsLabel}
+                                </span>
+                              )}
                               <ReelLinkPills
-                                reels={day.reels ?? []}
+                                reels={dayMediaLinks}
                                 variant="micro"
                                 timezone={timezone}
                               />
@@ -1031,7 +1147,7 @@ export default function WeeklyTrackingPage() {
                             s7?.wowDeltaPct !== undefined &&
                             s7.wowDeltaPct !== 0 && (
                               <span
-                                title={`vs prior 7d (${formatPct(s7.prevCompletionPct)})`}
+                                title={`vs prior 7 days (${formatPct(s7.prevCompletionPct)})`}
                                 className={`inline-flex items-center text-[10px] font-semibold tabular-nums ${
                                   s7.wowDeltaPct > 0
                                     ? "text-success"
@@ -1043,10 +1159,19 @@ export default function WeeklyTrackingPage() {
                               </span>
                             )}
                         </div>
-                        <div className="mt-1 text-[10.5px] tabular-nums text-fg-muted whitespace-nowrap">
-                          {s7?.daysComplete ?? 0}/{s7?.countableDays ?? 0}d ·{" "}
-                          {s7?.totalStories ?? 0}s·{s7?.totalReels ?? 0}r
+                        <div className="mt-1 text-[10px] leading-tight tabular-nums text-fg-muted">
+                          <div>
+                            {s7?.daysComplete ?? 0}/{s7?.countableDays ?? 0} days met
+                          </div>
+                          <div className="whitespace-nowrap">
+                            {s7?.totalStories ?? 0} Stories · {s7?.totalReels ?? 0} Reels
+                          </div>
                         </div>
+                        {(s7?.totalPosts ?? 0) > 0 && (
+                          <div className="mt-0.5 text-[10px] font-medium tabular-nums text-info whitespace-nowrap">
+                            +{formatPostsCarouselsSummary(s7?.totalCarousels ?? 0, s7?.totalSinglePosts ?? 0)}
+                          </div>
+                        )}
                       </td>
 
                       {/* Monthly Views */}
@@ -1106,7 +1231,7 @@ export default function WeeklyTrackingPage() {
                           {dayRate !== null ? `${dayRate}%` : "—"}
                         </div>
                         <div className="text-[9.5px] font-medium text-fg-muted">
-                          {d.complete}/{d.countable}p
+                          {d.complete}/{d.countable} pages
                         </div>
                       </td>
                     );
@@ -1115,8 +1240,8 @@ export default function WeeklyTrackingPage() {
                     <div className="text-[12px] font-bold text-fg">
                       {formatPct(fleet7d.rate7d)}
                     </div>
-                    <div className="text-[9.5px] font-medium text-fg-muted">
-                      {formatNumber(fleet7d.stories)}s·{formatNumber(fleet7d.reels)}r
+                    <div className="text-[9.5px] font-medium text-fg-muted whitespace-nowrap">
+                      {formatNumber(fleet7d.stories)} Stories · {formatNumber(fleet7d.reels)} Reels
                     </div>
                   </td>
                   <td className="border-r border-border px-2.5 py-2.5 text-right tabular-nums">
@@ -1205,19 +1330,22 @@ export default function WeeklyTrackingPage() {
                           key={day.date}
                           type="button"
                           onClick={() => openDayInspector(p, day)}
-                          title={`${day.date}: ${day.stories_count}/${day.story_min}s, ${day.reels_count}/${day.reel_min}r`}
+                          title={`${day.date}: ${day.stories_count}/${day.story_min} Stories, ${day.reels_count}/${day.reel_min} Reels${(day.posts_count ?? 0) > 0 ? `, ${formatPostsCarouselsSummary(day.carousels_count ?? 0, day.single_posts_count ?? 0)}` : ""}`}
                           className={`flex flex-col items-center rounded-md border py-1.5 px-0.5 text-center transition-all duration-150 ${cls.card}`}
                         >
                           <span className="text-[9px] font-semibold uppercase text-fg-muted">
-                            {day.is_today ? "Now" : hdr.top.slice(0, 2)}
+                            {day.is_today ? "Today" : hdr.top}
                           </span>
                           <span
                             className={`mt-0.5 text-[11px] font-bold tabular-nums ${cls.pct}`}
                           >
                             {day.work_pct !== null ? `${day.work_pct}%` : "—"}
                           </span>
-                          <span className={`text-[9px] tabular-nums ${cls.sub}`}>
-                            {day.stories_count}/{day.reels_count}
+                          <span className={`text-[8px] leading-tight tabular-nums ${cls.sub}`}>
+                            {day.stories_count} Stories
+                          </span>
+                          <span className={`text-[8px] leading-tight tabular-nums ${cls.sub}`}>
+                            {day.reels_count} {day.reels_count === 1 ? "Reel" : "Reels"}
                           </span>
                         </button>
                       );
@@ -1278,7 +1406,7 @@ export default function WeeklyTrackingPage() {
         }
         subtitle={
           selectedCell
-            ? `Daily Work: ${selectedCell.day.work_pct !== null ? `${selectedCell.day.work_pct}%` : "Incomplete"} · ${selectedCell.day.stories_count}/${selectedCell.day.story_min} stories · ${selectedCell.day.reels_count}/${selectedCell.day.reel_min} reels`
+            ? `Daily Work: ${selectedCell.day.work_pct !== null ? `${selectedCell.day.work_pct}%` : "Incomplete"} · ${selectedCell.day.stories_count}/${selectedCell.day.story_min} Stories · ${selectedCell.day.reels_count}/${selectedCell.day.reel_min} Reels${(selectedCell.day.posts_count ?? 0) > 0 ? ` · ${formatPostsCarouselsSummary(selectedCell.day.carousels_count ?? 0, selectedCell.day.single_posts_count ?? 0)}` : ""}`
             : undefined
         }
       >
@@ -1363,6 +1491,80 @@ export default function WeeklyTrackingPage() {
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+
+            {/* Posts & Carousels Posted (Optional / Tracked Separately) */}
+            <div>
+              <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-fg-subtle">
+                Carousels &amp; Posts Published ({cellDetail.posts.length})
+              </h3>
+              {cellDetail.posts.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border-strong p-3.5 text-center text-xs text-fg-muted">
+                  No Carousels or Photo Posts published on this date.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {cellDetail.posts.map((post, idx) => {
+                    const kindLabel = getContentKindLabel(
+                      post.content_kind ?? "post"
+                    );
+                    return (
+                      <div
+                        key={post.id}
+                        className="glow-border glow-1 rounded-lg border border-border bg-surface p-3 text-xs space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded border border-info-border bg-info-soft px-1.5 py-0.5 text-[10px] font-bold text-info">
+                              {kindLabel} #{idx + 1}
+                            </span>
+                            <span className="font-semibold text-fg">
+                              {formatDateTimeShort(post.posted_at, timezone)}
+                            </span>
+                          </div>
+                          {post.permalink && (
+                            <div className="flex items-center gap-1.5">
+                              <a
+                                href={post.permalink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md border border-info-border bg-info-soft px-2 py-0.5 font-mono text-[10.5px] font-semibold text-info transition-colors duration-150 hover:border-info hover:text-fg"
+                              >
+                                {kindLabel} /{extractReelShortCode(post.permalink, post.id)}
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                              <CopyLinkButton url={post.permalink} />
+                            </div>
+                          )}
+                        </div>
+                        <p className="text-fg-muted">
+                          {post.caption || "(No caption)"}
+                        </p>
+                        <div className="grid grid-cols-3 gap-2 rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[11px] tabular-nums text-fg-muted">
+                          <span>
+                            Views:{" "}
+                            <strong className="text-fg">
+                              {formatNumber(post.views)}
+                            </strong>
+                          </span>
+                          <span>
+                            Reach:{" "}
+                            <strong className="text-fg">
+                              {formatNumber(post.reach)}
+                            </strong>
+                          </span>
+                          <span>
+                            Likes:{" "}
+                            <strong className="text-fg">
+                              {formatNumber(post.likes)}
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

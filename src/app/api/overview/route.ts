@@ -18,6 +18,7 @@ import {
   computeMonthlyReelViews,
   computePageCycleMetrics,
 } from "@/lib/metrics/analytics";
+import { classifyContentKind, isTrackableFeedMedia } from "@/lib/metrics/media";
 import {
   addDaysToDateKey,
   getActiveCycleWindow,
@@ -44,7 +45,7 @@ export async function GET() {
     getAppConfigPublic(auth.ctx),
     listPagesSafe(auth.ctx),
     listStories(auth.ctx),
-    listMedia(auth.ctx, { productType: "REELS" }),
+    listMedia(auth.ctx),
     listMediaSnapshots(auth.ctx),
     listFollowerSnapshots(auth.ctx),
     listDailyRecords(auth.ctx),
@@ -98,13 +99,22 @@ export async function GET() {
     }
   }
   const reelsCycleByPage = new Map<string, number>();
+  const postsCycleByPage = new Map<string, number>();
   for (const r of reels) {
+    if (!isTrackableFeedMedia(r)) continue;
     const t = new Date(r.posted_at).getTime();
     if (t >= startMs && t < endMs) {
-      reelsCycleByPage.set(
-        r.page_id,
-        (reelsCycleByPage.get(r.page_id) ?? 0) + 1
-      );
+      if (classifyContentKind(r) === "reel") {
+        reelsCycleByPage.set(
+          r.page_id,
+          (reelsCycleByPage.get(r.page_id) ?? 0) + 1
+        );
+      } else {
+        postsCycleByPage.set(
+          r.page_id,
+          (postsCycleByPage.get(r.page_id) ?? 0) + 1
+        );
+      }
     }
   }
 
@@ -118,6 +128,7 @@ export async function GET() {
         graceHours: config.day_grace_hours,
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
+        defaultPostMin: config.default_post_min,
         isLiveToday: true,
       });
 
@@ -125,6 +136,7 @@ export async function GET() {
         page,
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
+        defaultPostMin: config.default_post_min,
         dailyRecords,
         reels,
         snapshots,
@@ -178,6 +190,7 @@ export async function GET() {
         todayStatus: today.status,
         todayStories: today.storiesCount,
         todayReels: today.reelsCount,
+        todayPosts: today.postsCount,
         storyMin: today.storyMin,
         reelMin: today.reelMin,
         completionPct: cycleMetrics.completionPct,
@@ -188,6 +201,7 @@ export async function GET() {
         countableDays: cycleMetrics.countableDays,
         storiesMonth,
         reelsMonth,
+        postsMonth: postsCycleByPage.get(page.id) ?? cycleMetrics.feedPostsPublishedInCycle,
         cycleReelViews: cycleMetrics.cycleReelViews,
         cycleViewsGained: cycleMetrics.cycleViewsGained,
         followersStart,
@@ -580,9 +594,13 @@ export async function GET() {
       totalStoriesTargetToday,
       totalReelsToday,
       totalReelsTargetToday,
+      totalPostsToday: pageSummaries.reduce((sum, r) => sum + r.todayPosts, 0),
       totalStoriesMonth,
       totalReelsMonth,
+      totalPostsMonth: pageSummaries.reduce((sum, r) => sum + r.postsMonth, 0),
       monthlyReelViews: overallMonthlyViews.cycleReelViews,
+      monthlyReelOnlyViews: overallMonthlyViews.cycleReelOnlyViews,
+      monthlyFeedPostViews: overallMonthlyViews.cycleFeedPostViews,
       monthlyViewsGained: overallMonthlyViews.cycleViewsGained,
       avgViewsPerReel:
         overallMonthlyViews.cycleReelViews !== null && totalReelsMonth > 0

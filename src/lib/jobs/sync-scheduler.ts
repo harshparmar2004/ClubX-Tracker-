@@ -1,4 +1,5 @@
 import type { MediaItem } from "@/lib/db/types";
+import { isTrackableFeedMedia } from "@/lib/metrics/media";
 import { toDateKeyInTimezone } from "@/lib/metrics/timezone";
 
 export type ReelSyncTier = "hot_0_7d" | "active_8_30d" | "archive_31d_plus";
@@ -91,7 +92,7 @@ export function selectReelsForSnapshotSync(params: {
   }> = [];
 
   for (const reel of reels) {
-    if (reel.media_product_type !== "REELS") continue;
+    if (!isTrackableFeedMedia(reel)) continue;
     const ageDays = Math.max(
       0,
       (nowMs - new Date(reel.posted_at).getTime()) / 86_400_000

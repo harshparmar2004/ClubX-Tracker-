@@ -1,9 +1,11 @@
 import type {
+  ContentKind,
   DailyRecord,
   MediaItem,
   MediaSnapshot,
   PageSafe,
 } from "@/lib/db/types";
+import { classifyContentKind, isTrackableFeedMedia } from "./media";
 import { summarizeCompliance, type ComplianceSummary } from "./status";
 import { toDateKeyInTimezone, type MonthlyCycleWindow } from "./timezone";
 
@@ -13,11 +15,15 @@ export interface DayReelLink {
   posted_at: string;
   caption: string | null;
   views: number | null;
+  content_kind: ContentKind;
+  media_type?: string | null;
 }
 
 export interface DayReelsLookup {
   byPageDate: Map<string, DayReelLink[]>;
   byId: Map<string, DayReelLink>;
+  postsByPageDate: Map<string, DayReelLink[]>;
+  allByPageDate: Map<string, DayReelLink[]>;
 }
 
 export interface ReelWithLatestMetrics {
@@ -25,6 +31,9 @@ export interface ReelWithLatestMetrics {
   page_id: string;
   city_name: string;
   username: string | null;
+  media_product_type: string;
+  media_type: string | null;
+  content_kind: ContentKind;
   posted_at: string;
   permalink: string | null;
   caption: string | null;
@@ -46,13 +55,24 @@ export interface PageCycleMetrics extends ComplianceSummary {
   status: PageSafe["status"];
   storyMin: number;
   reelMin: number;
-  /** Headline monthly views: sum of latest live views across ALL reels published in this month/cycle */
+  postMin: number;
+  /** Headline monthly views: sum of latest live views across ALL Reels + Carousels + Posts published in this month/cycle */
   cycleReelViews: number | null;
+  /** Breakdown: views specifically on Reels published in cycle */
+  cycleReelOnlyViews: number | null;
+  /** Breakdown: views specifically on Carousels & Photo Posts published in cycle */
+  cycleFeedPostViews: number | null;
   /** Snapshot delta gained during cycle (retained for compatibility/analytics) */
   cycleViewsGained: number | null;
-  /** Exact number of reels published by this page in this month/cycle (incl. live today) */
+  /** Exact number of Reels published by this page in this month/cycle (incl. live today) */
   reelsPublishedInCycle: number;
-  /** Average latest views per reel with view data in this month/cycle */
+  /** Carousels published in this month/cycle */
+  carouselsPublishedInCycle: number;
+  /** Single Photo/Video Feed Posts published in this month/cycle */
+  postsPublishedInCycle: number;
+  /** Combined Carousels + Photo Posts published in this month/cycle */
+  feedPostsPublishedInCycle: number;
+  /** Average latest views per item with view data in this month/cycle */
   avgViewsPerReel: number | null;
   reelsWithViewData: number;
   reelsWithoutViewData: number;
@@ -90,8 +110,13 @@ export function computeMonthlyReelViews(params: {
   cycle: MonthlyCycleWindow;
 }): {
   cycleReelViews: number | null;
+  cycleReelOnlyViews: number | null;
+  cycleFeedPostViews: number | null;
   cycleViewsGained: number | null;
   reelsPublishedInCycle: number;
+  carouselsPublishedInCycle: number;
+  postsPublishedInCycle: number;
+  feedPostsPublishedInCycle: number;
   avgViewsPerReel: number | null;
   reelsWithViewData: number;
   reelsWithoutViewData: number;
@@ -116,7 +141,14 @@ export function computeMonthlyReelViews(params: {
 
   let headlineSum = 0;
   let hasAnyHeadlineData = false;
+  let reelOnlyViewsSum = 0;
+  let hasReelOnlyViews = false;
+  let feedPostViewsSum = 0;
+  let hasFeedPostViews = false;
+
   let reelsPublishedInCycle = 0;
+  let carouselsPublishedInCycle = 0;
+  let postsPublishedInCycle = 0;
   let reelsWithViewData = 0;
   let reelsWithoutViewData = 0;
 
@@ -124,20 +156,24 @@ export function computeMonthlyReelViews(params: {
   let hasAnyDeltaData = false;
   const perReelDelta = new Map<string, number | null>();
 
-  for (const reel of reels) {
-    if (reel.media_product_type !== "REELS") continue;
-    const postedMs = new Date(reel.posted_at).getTime();
-    const reelSnaps = snapshotsByMedia.get(reel.id) ?? [];
-    const snapsWithViews = reelSnaps.filter((s) => s.views !== null);
+  for (const mediaItem of reels) {
+    if (!isTrackableFeedMedia(mediaItem)) continue;
+    const kind = classifyContentKind(mediaItem);
+    const postedMs = new Date(mediaItem.posted_at).getTime();
+    const itemSnaps = snapshotsByMedia.get(mediaItem.id) ?? [];
+    const snapsWithViews = itemSnaps.filter((s) => s.views !== null);
 
     const postedInCycle = postedMs >= startMs && postedMs < endMs;
 
-    // Monthly reel views algorithm:
-    // Every reel published during this month/cycle [startUtc, endUtc) contributes its
-    // latest live view count (captured across the entire month — e.g. Jan 1 reel updated through Jan 30).
+    // Monthly views algorithm:
+    // Every Reel, Carousel, and Post published during this month/cycle [startUtc, endUtc)
+    // contributes its latest live view count while preserving exact per-format breakdown.
     // Empty/missing API metrics remain NULL (never coerced to 0).
     if (postedInCycle) {
-      reelsPublishedInCycle++;
+      if (kind === "reel") reelsPublishedInCycle++;
+      else if (kind === "carousel") carouselsPublishedInCycle++;
+      else postsPublishedInCycle++;
+
       const latestAny =
         snapsWithViews.length > 0
           ? snapsWithViews[snapsWithViews.length - 1]
@@ -146,36 +182,41 @@ export function computeMonthlyReelViews(params: {
         headlineSum += latestAny.views;
         hasAnyHeadlineData = true;
         reelsWithViewData++;
+        if (kind === "reel") {
+          reelOnlyViewsSum += latestAny.views;
+          hasReelOnlyViews = true;
+        } else {
+          feedPostViewsSum += latestAny.views;
+          hasFeedPostViews = true;
+        }
       } else {
         reelsWithoutViewData++;
       }
     }
 
-    // (b) Snapshot delta gained during cycle (includes older reels!)
+    // (b) Snapshot delta gained during cycle (includes older Reels/Carousels/Posts!)
     const inCycleSnaps = snapsWithViews.filter((s) => {
       const t = new Date(s.captured_at).getTime();
       return t >= startMs && t < endMs;
     });
 
     if (inCycleSnaps.length === 0) {
-      perReelDelta.set(reel.id, null);
+      perReelDelta.set(mediaItem.id, null);
       continue;
     }
 
     const latestInCycle = inCycleSnaps[inCycleSnaps.length - 1];
     if (latestInCycle.views === null) {
-      perReelDelta.set(reel.id, null);
+      perReelDelta.set(mediaItem.id, null);
       continue;
     }
 
     if (postedInCycle) {
-      // Posted during this cycle: every view captured in cycle is gained during this cycle
       const gain = Math.max(0, latestInCycle.views);
       deltaSum += gain;
       hasAnyDeltaData = true;
-      perReelDelta.set(reel.id, gain);
+      perReelDelta.set(mediaItem.id, gain);
     } else if (postedMs < startMs) {
-      // Older reel: compare latest in-cycle snapshot against last pre-cycle snapshot (or first in-cycle snapshot)
       const preCycleSnaps = snapsWithViews.filter(
         (s) => new Date(s.captured_at).getTime() < startMs
       );
@@ -189,12 +230,12 @@ export function computeMonthlyReelViews(params: {
         const gain = Math.max(0, latestInCycle.views - baseline.views);
         deltaSum += gain;
         hasAnyDeltaData = true;
-        perReelDelta.set(reel.id, gain);
+        perReelDelta.set(mediaItem.id, gain);
       } else {
-        perReelDelta.set(reel.id, null);
+        perReelDelta.set(mediaItem.id, null);
       }
     } else {
-      perReelDelta.set(reel.id, null);
+      perReelDelta.set(mediaItem.id, null);
     }
   }
 
@@ -206,8 +247,13 @@ export function computeMonthlyReelViews(params: {
 
   return {
     cycleReelViews,
+    cycleReelOnlyViews: hasReelOnlyViews ? reelOnlyViewsSum : null,
+    cycleFeedPostViews: hasFeedPostViews ? feedPostViewsSum : null,
     cycleViewsGained: hasAnyDeltaData ? deltaSum : null,
     reelsPublishedInCycle,
+    carouselsPublishedInCycle,
+    postsPublishedInCycle,
+    feedPostsPublishedInCycle: carouselsPublishedInCycle + postsPublishedInCycle,
     avgViewsPerReel,
     reelsWithViewData,
     reelsWithoutViewData,
@@ -223,6 +269,7 @@ export function computePageCycleMetrics(params: {
   page: PageSafe;
   defaultStoryMin: number;
   defaultReelMin: number;
+  defaultPostMin?: number;
   dailyRecords: DailyRecord[];
   reels: MediaItem[];
   snapshots: MediaSnapshot[];
@@ -232,6 +279,7 @@ export function computePageCycleMetrics(params: {
     page,
     defaultStoryMin,
     defaultReelMin,
+    defaultPostMin = 0,
     dailyRecords,
     reels,
     snapshots,
@@ -246,14 +294,14 @@ export function computePageCycleMetrics(params: {
   );
   const compliance = summarizeCompliance(cycleRecords);
 
-  const pageReels = reels.filter(
-    (m) => m.page_id === page.id && m.media_product_type === "REELS"
+  const pageMedia = reels.filter(
+    (m) => m.page_id === page.id && isTrackableFeedMedia(m)
   );
-  const pageReelIds = new Set(pageReels.map((r) => r.id));
-  const pageSnapshots = snapshots.filter((s) => pageReelIds.has(s.media_id));
+  const pageMediaIds = new Set(pageMedia.map((r) => r.id));
+  const pageSnapshots = snapshots.filter((s) => pageMediaIds.has(s.media_id));
 
   const viewsData = computeMonthlyReelViews({
-    reels: pageReels,
+    reels: pageMedia,
     snapshots: pageSnapshots,
     cycle,
   });
@@ -281,11 +329,17 @@ export function computePageCycleMetrics(params: {
     status: page.status,
     storyMin: page.story_min ?? defaultStoryMin,
     reelMin: page.reel_min ?? defaultReelMin,
+    postMin: page.post_min ?? defaultPostMin,
     ...compliance,
     totalReels: Math.max(compliance.totalReels, viewsData.reelsPublishedInCycle),
     cycleReelViews: viewsData.cycleReelViews,
+    cycleReelOnlyViews: viewsData.cycleReelOnlyViews,
+    cycleFeedPostViews: viewsData.cycleFeedPostViews,
     cycleViewsGained: viewsData.cycleViewsGained,
     reelsPublishedInCycle: viewsData.reelsPublishedInCycle,
+    carouselsPublishedInCycle: viewsData.carouselsPublishedInCycle,
+    postsPublishedInCycle: viewsData.postsPublishedInCycle,
+    feedPostsPublishedInCycle: viewsData.feedPostsPublishedInCycle,
     avgViewsPerReel: viewsData.avgViewsPerReel,
     reelsWithViewData: viewsData.reelsWithViewData,
     reelsWithoutViewData: viewsData.reelsWithoutViewData,
@@ -322,7 +376,7 @@ export function buildCumulativeMonthlyViewsSeries(params: {
 
   const cycleReels = reels
     .filter((r) => {
-      if (r.media_product_type !== "REELS") return false;
+      if (!isTrackableFeedMedia(r)) return false;
       const t = new Date(r.posted_at).getTime();
       return t >= startMs && t < endMs;
     })
@@ -392,7 +446,7 @@ export function buildReelsWithMetrics(params: {
   const { perReelDelta } = computeMonthlyReelViews({ reels, snapshots, cycle });
 
   return reels
-    .filter((m) => m.media_product_type === "REELS")
+    .filter((m) => isTrackableFeedMedia(m))
     .map((m) => {
       const page = pageMap.get(m.page_id);
       const snap = latestMap.get(m.id);
@@ -401,6 +455,9 @@ export function buildReelsWithMetrics(params: {
         page_id: m.page_id,
         city_name: page?.city_name ?? "Unknown",
         username: page?.username ?? null,
+        media_product_type: m.media_product_type,
+        media_type: m.media_type ?? null,
+        content_kind: classifyContentKind(m),
         posted_at: m.posted_at,
         permalink: m.permalink,
         caption: m.caption,
@@ -421,8 +478,8 @@ export function buildReelsWithMetrics(params: {
 }
 
 /**
- * Indexes all uploaded reels by `${page_id}:${dateKey}` (and by media `id`)
- * sorted chronologically so each day's R1, R2, R3 short links appear in upload order.
+ * Indexes all uploaded Reels, Carousels, and Photo Posts by `${page_id}:${dateKey}`
+ * (and by media `id`) sorted chronologically so each day's full-label links appear in upload order.
  */
 export function buildDayReelsLookup(params: {
   reels: MediaItem[];
@@ -432,10 +489,13 @@ export function buildDayReelsLookup(params: {
   const { reels, snapshots, timeZone } = params;
   const latestMap = buildLatestSnapshotMap(snapshots);
   const byPageDate = new Map<string, DayReelLink[]>();
+  const postsByPageDate = new Map<string, DayReelLink[]>();
+  const allByPageDate = new Map<string, DayReelLink[]>();
   const byId = new Map<string, DayReelLink>();
 
   for (const m of reels) {
-    if (m.media_product_type !== "REELS") continue;
+    if (!isTrackableFeedMedia(m)) continue;
+    const kind = classifyContentKind(m);
     const snap = latestMap.get(m.id);
     const item: DayReelLink = {
       id: m.id,
@@ -443,24 +503,39 @@ export function buildDayReelsLookup(params: {
       posted_at: m.posted_at,
       caption: m.caption,
       views: snap ? snap.views : null,
+      content_kind: kind,
+      media_type: m.media_type ?? null,
     };
     byId.set(m.id, item);
 
     const dateKey = toDateKeyInTimezone(new Date(m.posted_at), timeZone);
     const key = `${m.page_id}:${dateKey}`;
-    const list = byPageDate.get(key) ?? [];
-    list.push(item);
-    byPageDate.set(key, list);
+
+    const allList = allByPageDate.get(key) ?? [];
+    allList.push(item);
+    allByPageDate.set(key, allList);
+
+    if (kind === "reel") {
+      const list = byPageDate.get(key) ?? [];
+      list.push(item);
+      byPageDate.set(key, list);
+    } else {
+      const pList = postsByPageDate.get(key) ?? [];
+      pList.push(item);
+      postsByPageDate.set(key, pList);
+    }
   }
 
-  for (const list of byPageDate.values()) {
+  const sortChrono = (list: DayReelLink[]) =>
     list.sort(
       (a, b) =>
         new Date(a.posted_at).getTime() - new Date(b.posted_at).getTime()
     );
-  }
+  for (const list of byPageDate.values()) sortChrono(list);
+  for (const list of postsByPageDate.values()) sortChrono(list);
+  for (const list of allByPageDate.values()) sortChrono(list);
 
-  return { byPageDate, byId };
+  return { byPageDate, byId, postsByPageDate, allByPageDate };
 }
 
 export function getReelsForPageDate(
@@ -481,4 +556,25 @@ export function getReelsForPageDate(
     }
   }
   return lookup.byPageDate.get(`${pageId}:${dateKey}`) ?? [];
+}
+
+export function getPostsForPageDate(
+  lookup: DayReelsLookup,
+  pageId: string,
+  dateKey: string
+): DayReelLink[] {
+  return lookup.postsByPageDate.get(`${pageId}:${dateKey}`) ?? [];
+}
+
+export function getAllMediaForPageDate(
+  lookup: DayReelsLookup,
+  pageId: string,
+  dateKey: string,
+  recordReelIds?: string[] | null
+): DayReelLink[] {
+  const reels = getReelsForPageDate(lookup, pageId, dateKey, recordReelIds);
+  const posts = getPostsForPageDate(lookup, pageId, dateKey);
+  return [...reels, ...posts].sort(
+    (a, b) => new Date(a.posted_at).getTime() - new Date(b.posted_at).getTime()
+  );
 }

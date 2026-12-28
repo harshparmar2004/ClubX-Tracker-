@@ -21,6 +21,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
@@ -174,7 +175,7 @@ function PageReportInner() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `pagetracker-${data.page.city_name.toLowerCase().replace(/\s+/g, "-")}-${year}-${String(month).padStart(2, "0")}.csv`;
+    a.download = `clubx-tracker-${data.page.city_name.toLowerCase().replace(/\s+/g, "-")}-${year}-${String(month).padStart(2, "0")}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -187,7 +188,7 @@ function PageReportInner() {
     doc.setFont("helvetica", "bold");
     doc.setFontSize(18);
     doc.setTextColor(15, 23, 42);
-    doc.text(`PageTracker Monthly Report — ${page.city_name}`, 40, 48);
+    doc.text(`ClubX Tracker Monthly Report — ${page.city_name}`, 40, 48);
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(10);
@@ -273,7 +274,7 @@ function PageReportInner() {
     }
 
     doc.save(
-      `pagetracker-report-${page.city_name.toLowerCase().replace(/\s+/g, "-")}-${year}-${String(month).padStart(2, "0")}.pdf`
+      `clubx-tracker-report-${page.city_name.toLowerCase().replace(/\s+/g, "-")}-${year}-${String(month).padStart(2, "0")}.pdf`
     );
   };
 
@@ -294,71 +295,71 @@ function PageReportInner() {
 
   return (
     <div className="space-y-4">
-      {/* Header & Export buttons */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
+      {/* Header & Export buttons (unified 64px top navbar) */}
+      <PageHeaderBar
+        leading={
           <Link
             href="/history"
-            className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium"
+            aria-label="Back to History"
+            title="Back to History"
+            className="btn-secondary-dark inline-flex h-8 w-8 items-center justify-center rounded-lg"
           >
-            <ArrowLeft className="h-3.5 w-3.5" /> Back to History
+            <ArrowLeft className="h-3.5 w-3.5" />
           </Link>
-          <h1 className="mt-2 font-display text-lg font-bold tracking-tight text-fg">
-            {page.city_name} — Page Report
-          </h1>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            {page.username ? `@${page.username}` : "Unconnected"} &middot; Owner:{" "}
-            <strong className="font-medium text-fg">
-              {page.owner_label || "Unassigned"}
-            </strong>{" "}
-            &middot; {cycle.label} ({cycle.startDateKey} to {cycle.endDateKey})
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={month}
-            onChange={(e) => setMonth(Number(e.target.value))}
-            className="input-dark rounded-lg px-3 py-2 text-xs font-medium"
-          >
-            {MONTHS.map((m, idx) => (
-              <option key={m} value={idx + 1}>
-                {m}
-              </option>
-            ))}
-          </select>
-          <select
-            value={year}
-            onChange={(e) => setYear(Number(e.target.value))}
-            className="input-dark rounded-lg px-3 py-2 text-xs font-medium tabular-nums"
-          >
-            {[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map(
-              (y) => (
-                <option key={y} value={y}>
-                  {y}
+        }
+        title={`${page.city_name} — Page Report`}
+        badges={
+          <span className="glow-border glow-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-fg-muted">
+            {cycle.label}
+          </span>
+        }
+        subtitle={`${page.username ? `@${page.username}` : "Unconnected"} · Owner: ${page.owner_label || "Unassigned"} · ${cycle.startDateKey} to ${cycle.endDateKey}`}
+        actions={
+          <>
+            <select
+              value={month}
+              onChange={(e) => setMonth(Number(e.target.value))}
+              className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium"
+            >
+              {MONTHS.map((m, idx) => (
+                <option key={m} value={idx + 1}>
+                  {m}
                 </option>
-              )
-            )}
-          </select>
+              ))}
+            </select>
+            <select
+              value={year}
+              onChange={(e) => setYear(Number(e.target.value))}
+              className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium tabular-nums"
+            >
+              {[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map(
+                (y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                )
+              )}
+            </select>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export CSV
-          </button>
-          <button
-            type="button"
-            onClick={handleExportPdf}
-            className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
-          >
-            <FileText className="h-3.5 w-3.5" />
-            Export PDF
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Export PDF
+            </button>
+          </>
+        }
+      />
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -427,7 +428,7 @@ function PageReportInner() {
                   key={dk}
                   title={
                     rec
-                      ? `${dk}: ${rec.status} (${rec.stories_count}/${rec.story_min}s, ${rec.reels_count}/${rec.reel_min}r)`
+                      ? `${dk}: ${rec.status} (${rec.stories_count}/${rec.story_min} Stories, ${rec.reels_count}/${rec.reel_min} Reels)`
                       : `${dk}: No locked record`
                   }
                   className={`flex flex-col items-center justify-center rounded-lg py-2 text-xs font-semibold tabular-nums transition-colors duration-150 ${
@@ -438,8 +439,8 @@ function PageReportInner() {
                 >
                   <span>{dk.slice(8)}</span>
                   {rec && (
-                    <span className="text-[9px] font-normal opacity-90">
-                      {rec.stories_count}s/{rec.reels_count}r
+                    <span className="mt-0.5 text-[8.5px] font-normal leading-tight opacity-90">
+                      {rec.stories_count} Stories · {rec.reels_count} Reels
                     </span>
                   )}
                 </div>

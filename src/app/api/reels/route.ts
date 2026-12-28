@@ -9,6 +9,7 @@ import {
   listPagesSafe,
 } from "@/lib/db/repository";
 import { buildLatestSnapshotMap } from "@/lib/metrics/analytics";
+import { classifyContentKind, isTrackableFeedMedia } from "@/lib/metrics/media";
 import {
   getActiveCycleWindow,
   getCycleWindowForMonth,
@@ -37,7 +38,7 @@ export async function GET(request: Request) {
   const [config, pages, allReels, snapshots] = await Promise.all([
     getAppConfigPublic(auth.ctx),
     listPagesSafe(auth.ctx),
-    listMedia(auth.ctx, { productType: "REELS" }),
+    listMedia(auth.ctx),
     listMediaSnapshots(auth.ctx),
   ]);
 
@@ -59,12 +60,13 @@ export async function GET(request: Request) {
   const pageMap = new Map(pages.map((p) => [p.id, p]));
   const latestMap = buildLatestSnapshotMap(snapshots);
 
-  // Enrich all reels once with latest continuously updated insights & local year/month
+  // Enrich all Reels, Carousels & Posts once with latest continuously updated insights & local year/month
   const allEnrichedReels = allReels
-    .filter((m) => m.media_product_type === "REELS")
+    .filter((m) => isTrackableFeedMedia(m))
     .map((m) => {
       const page = pageMap.get(m.page_id);
       const snap = latestMap.get(m.id);
+      const contentKind = classifyContentKind(m);
       const localDateKey = toDateKeyInTimezone(
         new Date(m.posted_at),
         config.timezone
@@ -78,6 +80,9 @@ export async function GET(request: Request) {
         city_name: page?.city_name ?? "Unknown",
         username: page?.username ?? null,
         owner_label: page?.owner_label ?? "",
+        media_product_type: m.media_product_type,
+        media_type: m.media_type ?? null,
+        content_kind: contentKind,
         posted_at: m.posted_at,
         posted_date: localDateKey,
         posted_year: postedYear,

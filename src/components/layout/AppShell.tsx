@@ -16,10 +16,40 @@ import {
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
+import {
+  PageTopBarProvider,
+  useHasPageTopBar,
+} from "@/components/layout/PageTopBar";
 import { BrandMark } from "@/components/ui/BrandMark";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { neonAuthClient } from "@/lib/auth/client";
 import type { SessionUser } from "@/lib/db/types";
+
+function getFallbackRouteTitle(pathname: string): string {
+  if (pathname === "/") return "Overview";
+  if (pathname.startsWith("/daily-tracker")) return "Daily Task Tracker";
+  if (pathname.startsWith("/pages/")) return "Weekly Report";
+  if (pathname.startsWith("/pages")) return "Weekly Tracking";
+  if (pathname.startsWith("/monthly-views")) return "Monthly Views & Growth";
+  if (pathname.startsWith("/history/report/")) return "Page Report";
+  if (pathname.startsWith("/history")) return "History";
+  if (pathname.startsWith("/reels")) return "Reel Analytics";
+  if (pathname.startsWith("/alerts")) return "Alerts Inbox";
+  if (pathname.startsWith("/settings")) return "Settings";
+  return "ClubX Tracker";
+}
+
+function DefaultTopBarFallback({ pathname }: { pathname: string }) {
+  const hasCustom = useHasPageTopBar();
+  if (hasCustom) return null;
+  return (
+    <div className="mx-auto flex w-full max-w-[1360px] items-center justify-between px-4 py-2.5 sm:px-6 lg:min-h-[63px] lg:px-7 lg:py-0">
+      <h1 className="font-display text-[16px] font-semibold leading-tight tracking-tight text-fg sm:text-[17px]">
+        {getFallbackRouteTitle(pathname)}
+      </h1>
+    </div>
+  );
+}
 
 const NAV_GROUPS = [
   {
@@ -64,6 +94,7 @@ export function AppShell({
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [topBarEl, setTopBarEl] = useState<HTMLDivElement | null>(null);
 
   const isActive = (href: string) => {
     if (href === "/") return pathname === "/";
@@ -86,15 +117,15 @@ export function AppShell({
   const sidebarContent = (
     <div className="glow-edge-r flex h-full flex-col border-r border-border bg-sidebar">
       {/* Brand Header */}
-      <div className="glow-edge-b flex h-16 items-center justify-between border-b border-border px-4">
+      <div className="glow-edge-b flex h-[64px] items-center justify-between border-b border-border px-4">
         <Link href="/" className="flex items-center gap-3">
           <BrandMark className="h-9 w-9 shrink-0" size={36} />
           <div className="leading-tight">
             <div className="font-display text-[16px] font-semibold tracking-tight text-fg">
-              PageTracker
+              ClubX Tracker
             </div>
             <div className="mt-0.5 text-[11.5px] font-medium text-fg-muted">
-              {demoMode ? "15-City Launch Ops" : "Club X · Launch Ops"}
+              {demoMode ? "15-City Demo Ops" : "Instagram Launch Ops"}
             </div>
           </div>
         </Link>
@@ -242,18 +273,26 @@ export function AppShell({
         <div className="flex items-center gap-2.5">
           <BrandMark className="h-7 w-7 shrink-0" size={28} />
           <span className="font-display text-sm font-semibold text-fg">
-            PageTracker
+            ClubX Tracker
           </span>
         </div>
         <ThemeToggle variant="icon" />
       </header>
 
       {/* Main workspace on the right */}
-      <main className="lg:pl-[228px]">
-        <div className="mx-auto max-w-[1360px] px-4 py-5 sm:px-6 lg:px-7 lg:py-6">
-          {children}
-        </div>
-      </main>
+      <PageTopBarProvider portalEl={topBarEl}>
+        <main className="lg:pl-[228px]">
+          {/* Unified 64px Top Navbar aligned flush with the ClubX Tracker sidebar header */}
+          <div className="glow-edge-b sticky top-12 z-20 min-h-[64px] border-b border-border bg-surface/95 backdrop-blur-md lg:top-0 print:static print:border-b">
+            <div ref={setTopBarEl} />
+            <DefaultTopBarFallback pathname={pathname} />
+          </div>
+
+          <div className="mx-auto max-w-[1360px] px-4 py-5 sm:px-6 lg:px-7 lg:py-6">
+            {children}
+          </div>
+        </main>
+      </PageTopBarProvider>
     </div>
   );
 }

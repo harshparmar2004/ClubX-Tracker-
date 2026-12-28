@@ -9,6 +9,7 @@ import {
   Loader2,
   Lock,
   Mail,
+  Trophy,
 } from "lucide-react";
 import {
   motion,
@@ -17,6 +18,7 @@ import {
   useReducedMotion,
   useSpring,
 } from "framer-motion";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   useCallback,
@@ -67,6 +69,7 @@ export default function LoginPage() {
   const [authInfo, setAuthInfo] = useState<{
     demoMode: boolean;
     localAuthEnabled: boolean;
+    devQuickFillEnabled: boolean;
     neonAuthEnabled: boolean;
   } | null>(null);
 
@@ -86,14 +89,16 @@ export default function LoginPage() {
         }
         setAuthInfo({
           demoMode: Boolean(data.demoMode),
-          localAuthEnabled: Boolean(data.localAuthEnabled ?? data.demoMode),
+          localAuthEnabled: Boolean(data.localAuthEnabled ?? true),
+          devQuickFillEnabled: Boolean(data.devQuickFillEnabled),
           neonAuthEnabled: Boolean(data.neonAuthEnabled),
         });
       })
       .catch(() => {
         setAuthInfo({
           demoMode: false,
-          localAuthEnabled: process.env.NODE_ENV === "development",
+          localAuthEnabled: true,
+          devQuickFillEnabled: process.env.NODE_ENV === "development",
           neonAuthEnabled: false,
         });
       });
@@ -131,7 +136,7 @@ export default function LoginPage() {
     setTimeout(() => {
       router.replace("/");
       router.refresh();
-    }, reduced ? 80 : 380);
+    }, reduced ? 80 : 360);
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -159,48 +164,35 @@ export default function LoginPage() {
     setSubmitState("loading");
 
     try {
-      if (authInfo?.neonAuthEnabled) {
-        const res = await neonAuthClient.signIn.email({
+      // Primary DB-backed Super Admin email + password authentication
+      const dbRes = await fetch("/api/auth/demo-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: trimmedEmail,
+          password,
+        }),
+      });
+      const dbData = await dbRes.json().catch(() => ({}));
+
+      if (dbRes.ok) {
+        completeSignIn();
+        return;
+      }
+
+      // Managed Neon Auth fallback when configured and email is authorized (not 403)
+      if (authInfo?.neonAuthEnabled && dbRes.status !== 403) {
+        const neonRes = await neonAuthClient.signIn.email({
           email: trimmedEmail,
           password,
         });
-        if (res.error) {
-          if (authInfo.demoMode) {
-            const demoRes = await fetch("/api/auth/demo-login", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ email: trimmedEmail, password }),
-            });
-            if (demoRes.ok) {
-              completeSignIn();
-              return;
-            }
-          }
-          triggerError(res.error.message || "Invalid email or password.");
+        if (!neonRes.error) {
+          completeSignIn();
           return;
         }
-        completeSignIn();
-        return;
       }
 
-      if (authInfo?.localAuthEnabled) {
-        const demoRes = await fetch("/api/auth/demo-login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: trimmedEmail, password }),
-        });
-        const data = await demoRes.json().catch(() => ({}));
-        if (!demoRes.ok) {
-          triggerError(data.error || "Invalid email or password.");
-          return;
-        }
-        completeSignIn();
-        return;
-      }
-
-      triggerError(
-        "Authentication is not configured. Configure Managed Neon Auth to sign in."
-      );
+      triggerError(dbData.error || "Invalid email or password.");
     } catch (err) {
       triggerError(
         err instanceof Error ? err.message : "Unable to sign in right now."
@@ -217,32 +209,43 @@ export default function LoginPage() {
           animate: { opacity: 1, y: 0 },
           transition: {
             duration: 0.36,
-            delay: index * 0.08,
+            delay: index * 0.07,
             ease: [0.22, 1, 0.36, 1] as const,
           },
         };
 
   return (
     <div className="flex min-h-[100dvh] w-full flex-col bg-login-panel text-fg lg:h-[100dvh] lg:flex-row lg:overflow-hidden">
-      {/* Below 1024px: compact 200px animated header */}
+      {/* Below 1024px: compact animated brand header */}
       <div className="lg:hidden">
         <LoginBrandScene variant="compact" />
       </div>
 
-      {/* Desktop >=1024px: Left 70% expansive animated brand panel */}
+      {/* Desktop >=1024px: Left 68% animated brand scene */}
       <section
         aria-label="ClubX Tracker overview"
         onMouseMove={handleSceneMouseMove}
         onMouseLeave={handleSceneMouseLeave}
-        className="glow-edge-r relative hidden flex-1 flex-col justify-between overflow-hidden border-r border-border bg-login-scene px-8 py-7 lg:flex lg:w-[70%] xl:px-10 xl:py-8"
+        className="glow-edge-r relative hidden flex-1 flex-col justify-between overflow-hidden border-r border-border bg-login-scene px-8 py-7 lg:flex xl:px-10 xl:py-8"
       >
-        {/* Top row: brand logo left + decorative live-cycle badge right */}
+        {/* Subtle top-left ambient tint */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-primary-soft blur-3xl opacity-55"
+        />
+
+        {/* Top row: brand logo left + decorative live-cycle pill right */}
         <header className="relative z-10 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <BrandMark className="h-9 w-9 shrink-0" size={36} />
-            <span className="font-display text-[17px] font-semibold tracking-tight text-fg">
-              ClubX Tracker
-            </span>
+            <div className="leading-tight">
+              <div className="font-display text-[17px] font-semibold tracking-tight text-fg">
+                ClubX Tracker
+              </div>
+              <div className="text-[11px] font-medium text-fg-muted">
+                Instagram Launch Ops
+              </div>
+            </div>
           </div>
 
           <div
@@ -274,7 +277,7 @@ export default function LoginPage() {
           </div>
         </header>
 
-        {/* Centre expansive 20-city elliptical brand scene filling the full panel width */}
+        {/* Centre expansive 20-city orbital brand scene */}
         <div className="relative z-0 my-1 flex min-h-0 flex-1 items-center justify-center">
           <LoginBrandScene
             variant="full"
@@ -284,35 +287,43 @@ export default function LoginPage() {
           />
         </div>
 
-        {/* Bottom row: matched editorial headline & subline */}
-        <footer className="relative z-10 max-w-lg pb-1">
+        {/* Bottom row: clean editorial headline & subline */}
+        <footer className="relative z-10 max-w-md pb-1">
           <h2 className="font-display text-[22px] font-semibold leading-[1.25] tracking-[-0.02em] text-fg xl:text-[25px]">
             20 cities. One daily target.
           </h2>
-          <p className="mt-2 text-[14px] font-normal leading-[1.5] text-fg-muted xl:text-[15px]">
-            Stories and reels, tracked in one place.
+          <p className="mt-1.5 text-[14px] font-normal leading-[1.5] text-fg-muted">
+            Stories and reels, tracked live in one place.
           </p>
         </footer>
       </section>
 
-      {/* Right 30% (min 420px on desktop) sign-in panel */}
-      <main className="relative flex w-full flex-1 flex-col items-center justify-center bg-login-panel px-6 py-8 lg:w-[30%] lg:min-w-[420px] lg:flex-none lg:px-8 lg:py-0">
-        <div className="absolute right-5 top-5 z-10">
+      {/* Right panel: open, borderless, ultra-clean Sign In + Company Leaderboard */}
+      <main className="relative flex w-full flex-1 flex-col items-center justify-center bg-login-panel px-6 py-8 lg:w-[32%] lg:min-w-[430px] lg:flex-none lg:px-10 lg:py-0">
+        {/* Top bar: mobile brand + Light/Dark theme switch */}
+        <div className="mb-8 flex w-full max-w-[348px] items-center justify-between lg:absolute lg:right-6 lg:top-6 lg:mb-0 lg:w-auto lg:justify-end">
+          <div className="flex items-center gap-2 lg:hidden">
+            <BrandMark className="h-7 w-7 shrink-0" size={28} />
+            <span className="font-display text-sm font-semibold text-fg">
+              ClubX Tracker
+            </span>
+          </div>
           <ThemeToggle variant="segmented" />
         </div>
+
         <motion.div
           initial={reduced ? false : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: reduced ? 0 : 0.36, ease: [0.22, 1, 0.36, 1] }}
-          className="w-full max-w-[360px]"
+          className="w-full max-w-[348px]"
         >
           <div ref={shakeScope}>
-            {/* Form header */}
+            {/* Clean editorial header — zero outer box */}
             <motion.div {...fieldMotion(0)} className="mb-7">
-              <h1 className="font-display text-2xl font-semibold tracking-tight text-fg">
+              <h1 className="font-display text-[26px] font-semibold leading-tight tracking-[-0.025em] text-fg">
                 Sign in
               </h1>
-              <p className="mt-1 text-[13px] text-fg-muted">
+              <p className="mt-1.5 text-[13px] text-fg-muted">
                 Authorized emails only
               </p>
             </motion.div>
@@ -323,7 +334,7 @@ export default function LoginPage() {
                 <div
                   role="alert"
                   aria-live="assertive"
-                  className="glow-border glow-danger flex items-start gap-2.5 rounded-lg border border-danger-border bg-danger-soft px-3.5 py-2.5 text-xs leading-relaxed text-danger"
+                  className="flex items-start gap-2.5 rounded-xl border border-danger-border bg-danger-soft px-3.5 py-2.5 text-xs leading-relaxed text-danger"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{error}</span>
@@ -334,7 +345,7 @@ export default function LoginPage() {
               <motion.div {...fieldMotion(1)}>
                 <label
                   htmlFor="email"
-                  className="mb-1.5 block text-[13px] font-medium text-fg"
+                  className="mb-1.5 block text-[12.5px] font-medium text-fg-muted"
                 >
                   Work email
                 </label>
@@ -357,16 +368,16 @@ export default function LoginPage() {
                       if (error) setError(null);
                     }}
                     placeholder="name@company.com"
-                    className="input-dark w-full rounded-lg py-2.5 pl-10 pr-3.5 text-sm"
+                    className="input-dark h-11 w-full rounded-xl pl-10 pr-3.5 text-[13.5px]"
                   />
                 </div>
               </motion.div>
 
-              {/* Password with show/hide toggle */}
+              {/* Password */}
               <motion.div {...fieldMotion(2)}>
                 <label
                   htmlFor="password"
-                  className="mb-1.5 block text-[13px] font-medium text-fg"
+                  className="mb-1.5 block text-[12.5px] font-medium text-fg-muted"
                 >
                   Password
                 </label>
@@ -389,14 +400,14 @@ export default function LoginPage() {
                       if (error) setError(null);
                     }}
                     placeholder="Enter your password"
-                    className="input-dark w-full rounded-lg py-2.5 pl-10 pr-10.5 text-sm"
+                    className="input-dark h-11 w-full rounded-xl pl-10 pr-10.5 text-[13.5px]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={showPassword ? "Hide password" : "Show password"}
                     aria-pressed={showPassword}
-                    className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
+                    className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
                   >
                     {showPassword ? (
                       <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -407,12 +418,12 @@ export default function LoginPage() {
                 </div>
               </motion.div>
 
-              {/* Submit button: idle, hover, loading spinner, success tick */}
-              <motion.div {...fieldMotion(3)} className="pt-1">
+              {/* Primary Sign-In Button */}
+              <motion.div {...fieldMotion(3)} className="pt-1.5">
                 <button
                   type="submit"
                   disabled={isBusy}
-                  className="btn-primary-gradient flex h-11 w-full items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold"
+                  className="btn-primary-gradient flex h-11 w-full items-center justify-center gap-2 rounded-xl px-4 text-[13.5px] font-semibold"
                 >
                   {submitState === "loading" && (
                     <>
@@ -447,17 +458,40 @@ export default function LoginPage() {
               </motion.div>
             </form>
 
-            {/* Development-only quick fill box — stripped completely from production bundles */}
+            {/* Clean minimalist divider + 1-click Company Leaderboard Button */}
+            <motion.div {...fieldMotion(4)} className="mt-6">
+              <div className="mb-4 flex items-center gap-3">
+                <div className="h-px flex-1 bg-border" />
+                <span className="text-[11px] font-medium text-fg-faint">
+                  Team Transparency
+                </span>
+                <div className="h-px flex-1 bg-border" />
+              </div>
+
+              <Link
+                href="/board"
+                className="btn-secondary-dark group flex h-11 w-full items-center justify-between rounded-xl px-4 text-[13.5px] font-semibold text-fg"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Trophy className="h-4 w-4 text-primary-light" />
+                  <span>Company Leaderboard</span>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-success-border bg-success-soft px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-success">
+                    <span className="dot-live-glow h-1.5 w-1.5 rounded-full" />
+                    Live
+                  </span>
+                </span>
+                <ArrowRight className="h-4 w-4 text-fg-muted transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-fg" />
+              </Link>
+
+              <p className="mt-2.5 text-center text-[11.5px] text-fg-faint">
+                Daily target levels &amp; monthly history &middot; No login required
+              </p>
+            </motion.div>
+
+            {/* Subtle dev-only quick fill link — completely stripped from production builds */}
             {process.env.NODE_ENV === "development" &&
-              authInfo?.localAuthEnabled &&
-              !authInfo?.neonAuthEnabled && (
-                <motion.div
-                  {...fieldMotion(4)}
-                  className="mt-6 border-t border-border pt-5"
-                >
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-faint">
-                    Super Admin quick fill
-                  </div>
+              authInfo?.devQuickFillEnabled && (
+                <div className="mt-6 flex justify-center">
                   <button
                     type="button"
                     onClick={() => {
@@ -465,21 +499,11 @@ export default function LoginPage() {
                       setPassword("admin123");
                       setError(null);
                     }}
-                    className="glow-border glow-2 glow-hover mt-2.5 flex w-full items-center justify-between rounded-lg border border-border-strong bg-surface-2 px-3.5 py-2.5 text-left transition-all duration-200 hover:bg-surface-3 active:scale-[0.98]"
+                    className="text-[11.5px] font-medium text-fg-subtle underline-offset-4 transition-colors duration-150 hover:text-primary-light hover:underline"
                   >
-                    <div>
-                      <div className="text-xs font-semibold text-fg">
-                        Super Admin
-                      </div>
-                      <div className="text-[11px] text-fg-muted">
-                        admin@pagetracker.local &middot; Local development
-                      </div>
-                    </div>
-                    <span className="rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[11px] font-semibold text-primary-light">
-                      Fill
-                    </span>
+                    Fill local dev Super Admin
                   </button>
-                </motion.div>
+                </div>
               )}
           </div>
         </motion.div>

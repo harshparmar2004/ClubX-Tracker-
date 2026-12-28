@@ -31,11 +31,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { YoyComparisonPanel } from "@/components/monthly/YoyComparisonPanel";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
 import type { AccountType, PageStatus } from "@/lib/db/types";
 import { formatCompact, formatNumber, formatPct } from "@/lib/format";
+import { formatPostsCarouselsSummary } from "@/lib/metrics/media";
 
 type PageClassification = "top" | "strong" | "growing" | "watchlist";
 
@@ -48,7 +50,12 @@ interface MonthlyRow {
   status: PageStatus;
   classification: PageClassification;
   reelsUploaded: number;
+  carouselsUploaded?: number;
+  singlePostsUploaded?: number;
+  feedPostsUploaded?: number;
   totalViews: number | null;
+  reelOnlyViews?: number | null;
+  feedPostViews?: number | null;
   lockedMonthEndViews?: number | null;
   lateViewsSinceClose?: number | null;
   viewsGained: number | null;
@@ -377,7 +384,7 @@ export default function MonthlyViewsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `pagetracker-monthly-views-${year}-${String(month).padStart(2, "0")}.csv`;
+    a.download = `clubx-tracker-monthly-views-${year}-${String(month).padStart(2, "0")}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -418,101 +425,97 @@ export default function MonthlyViewsPage() {
 
   return (
     <div className="space-y-4">
-      {/* 1. Header + View Mode Switcher + Month/Year Picker */}
-      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-lg font-bold tracking-tight text-fg">
-              Monthly Views &amp; Growth
-            </h1>
-            {viewMode === "monthly" && (
-              <>
-                <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-semibold text-fg-muted tabular-nums">
-                  <Calendar className="h-3 w-3 text-primary-light" />
-                  {data.cycle.label} ({data.cycle.startDateKey} to{" "}
-                  {data.cycle.endDateKey})
-                </span>
-                {data.isLockedMonth ? (
-                  <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold text-fg-muted">
-                    <Lock className="h-2.5 w-2.5" />
-                    Locked Archive
-                  </span>
-                ) : (
-                  <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[10.5px] font-semibold text-primary-light">
-                    <Radio className="h-2.5 w-2.5" />
-                    Live Month
-                  </span>
-                )}
-              </>
-            )}
-          </div>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            {viewMode === "monthly"
-              ? "Classified monthly summary per page — reels uploaded, total views, followers gained, and stories shared"
-              : "Multi-year permanent archive — compare locked month-end snapshots and late older-reel views year-over-year"}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="seg-group inline-flex text-xs">
-            <button
-              type="button"
-              onClick={() => setViewMode("monthly")}
-              className={`rounded-md px-3 py-1 font-semibold transition-colors duration-150 ${
-                viewMode === "monthly" ? "seg-item-active" : "seg-item"
-              }`}
-            >
-              Monthly Breakdown
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("yoy")}
-              className={`rounded-md px-3 py-1 font-semibold transition-colors duration-150 ${
-                viewMode === "yoy" ? "seg-item-active" : "seg-item"
-              }`}
-            >
-              Year-over-Year
-            </button>
-          </div>
-
-          {viewMode === "monthly" && (
+      {/* 1. Header + View Mode Switcher + Month/Year Picker (unified 64px top navbar) */}
+      <PageHeaderBar
+        title="Monthly Views & Growth"
+        badges={
+          viewMode === "monthly" ? (
             <>
-              <select
-                value={month}
-                onChange={(e) => setMonth(Number(e.target.value))}
-                className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-semibold"
-                aria-label="Select month"
-              >
-                {MONTHS.map((m, idx) => (
-                  <option key={m} value={idx + 1}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={year}
-                onChange={(e) => setYear(Number(e.target.value))}
-                className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-semibold tabular-nums"
-                aria-label="Select year"
-              >
-                {years.map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
+              <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold text-fg-muted tabular-nums">
+                <Calendar className="h-3 w-3 text-primary-light" />
+                {data.cycle.label}
+              </span>
+              {data.isLockedMonth ? (
+                <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold text-fg-muted">
+                  <Lock className="h-2.5 w-2.5" />
+                  Locked
+                </span>
+              ) : (
+                <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[10.5px] font-semibold text-primary-light">
+                  <Radio className="h-2.5 w-2.5" />
+                  Live Month
+                </span>
+              )}
+            </>
+          ) : undefined
+        }
+        subtitle={
+          viewMode === "monthly"
+            ? "Monthly reels uploaded, total views, followers gained & stories shared per page"
+            : "Multi-year archive comparing locked month-end snapshots and late viral views"
+        }
+        actions={
+          <>
+            <div className="seg-group inline-flex text-xs">
               <button
                 type="button"
-                onClick={handleExportCsv}
-                className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                onClick={() => setViewMode("monthly")}
+                className={`rounded-md px-2.5 py-1 font-semibold transition-colors duration-150 ${
+                  viewMode === "monthly" ? "seg-item-active" : "seg-item"
+                }`}
               >
-                <Download className="h-3.5 w-3.5" />
-                Export CSV
+                Monthly
               </button>
-            </>
-          )}
-        </div>
-      </div>
+              <button
+                type="button"
+                onClick={() => setViewMode("yoy")}
+                className={`rounded-md px-2.5 py-1 font-semibold transition-colors duration-150 ${
+                  viewMode === "yoy" ? "seg-item-active" : "seg-item"
+                }`}
+              >
+                Year-over-Year
+              </button>
+            </div>
+
+            {viewMode === "monthly" && (
+              <>
+                <select
+                  value={month}
+                  onChange={(e) => setMonth(Number(e.target.value))}
+                  className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+                  aria-label="Select month"
+                >
+                  {MONTHS.map((m, idx) => (
+                    <option key={m} value={idx + 1}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={year}
+                  onChange={(e) => setYear(Number(e.target.value))}
+                  className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-semibold tabular-nums"
+                  aria-label="Select year"
+                >
+                  {years.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export CSV
+                </button>
+              </>
+            )}
+          </>
+        }
+      />
 
       {viewMode === "yoy" ? (
         <YoyComparisonPanel
@@ -1081,16 +1084,22 @@ export default function MonthlyViewsPage() {
                                 </div>
                               </td>
 
-                              {/* Col 2: Reels Uploaded */}
+                              {/* Col 2: Reels Uploaded + Carousels & Posts */}
                               <td className="border-r border-border px-3 py-2.5 text-right">
                                 <div className="font-bold tabular-nums text-fg">
-                                  {formatNumber(r.reelsUploaded)}
+                                  {formatNumber(r.reelsUploaded)} Reels
                                 </div>
-                                <div className="text-[10.5px] tabular-nums text-fg-subtle">
-                                  {data.cycle.elapsedDays > 0
-                                    ? `${((r.reelsUploaded / data.cycle.elapsedDays) * 7).toFixed(1)}/wk`
-                                    : "this mo"}
-                                </div>
+                                {(r.feedPostsUploaded ?? 0) > 0 ? (
+                                  <div className="text-[10px] font-semibold tabular-nums text-info">
+                                    +{formatPostsCarouselsSummary(r.carouselsUploaded ?? 0, r.singlePostsUploaded ?? 0)}
+                                  </div>
+                                ) : (
+                                  <div className="text-[10.5px] tabular-nums text-fg-subtle">
+                                    {data.cycle.elapsedDays > 0
+                                      ? `${((r.reelsUploaded / data.cycle.elapsedDays) * 7).toFixed(1)}/week`
+                                      : "this month"}
+                                  </div>
+                                )}
                               </td>
 
                               {/* Col 3: Total Views */}

@@ -15,6 +15,7 @@ import { computeDayForPage } from "@/lib/jobs/close-day";
 import {
   buildDayReelsLookup,
   computePageCycleMetrics,
+  getPostsForPageDate,
   getReelsForPageDate,
 } from "@/lib/metrics/analytics";
 import {
@@ -32,7 +33,7 @@ export async function GET(request: Request) {
   const [config, pages, reels, snapshots, dailyRecords] = await Promise.all([
     getAppConfigPublic(auth.ctx),
     listPagesSafe(auth.ctx),
-    listMedia(auth.ctx, { productType: "REELS" }),
+    listMedia(auth.ctx),
     listMediaSnapshots(auth.ctx),
     listDailyRecords(auth.ctx),
   ]);
@@ -82,6 +83,7 @@ export async function GET(request: Request) {
         graceHours: config.day_grace_hours,
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
+        defaultPostMin: config.default_post_min,
         isLiveToday: true,
       });
 
@@ -89,6 +91,7 @@ export async function GET(request: Request) {
         page,
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
+        defaultPostMin: config.default_post_min,
         dailyRecords,
         reels,
         snapshots,
@@ -100,6 +103,14 @@ export async function GET(request: Request) {
 
       const buildDayCell = (dateKey: string) => {
         const isToday = dateKey === todayKey;
+        const dayPosts = getPostsForPageDate(dayReelsLookup, page.id, dateKey);
+        const carouselsCount = dayPosts.filter(
+          (p) => p.content_kind === "carousel"
+        ).length;
+        const singlePostsCount = dayPosts.filter(
+          (p) => p.content_kind === "post"
+        ).length;
+
         if (isToday) {
           const totalTasks = today.storyMin + today.reelMin;
           const doneTasks =
@@ -119,10 +130,14 @@ export async function GET(request: Request) {
             story_min: today.storyMin,
             reels_count: today.reelsCount,
             reel_min: today.reelMin,
+            posts_count: dayPosts.length,
+            carousels_count: carouselsCount,
+            single_posts_count: singlePostsCount,
             status: today.status as DailyStatus,
             work_pct: workPct,
             reel_views: today.reelViewsThatDay,
             reels: getReelsForPageDate(dayReelsLookup, page.id, dateKey),
+            posts: dayPosts,
           };
         }
 
@@ -135,10 +150,14 @@ export async function GET(request: Request) {
             story_min: effectiveStoryMin,
             reels_count: 0,
             reel_min: effectiveReelMin,
+            posts_count: dayPosts.length,
+            carousels_count: carouselsCount,
+            single_posts_count: singlePostsCount,
             status: "incomplete" as DailyStatus,
             work_pct: null,
             reel_views: null,
             reels: getReelsForPageDate(dayReelsLookup, page.id, dateKey),
+            posts: dayPosts,
           };
         }
 
@@ -160,6 +179,9 @@ export async function GET(request: Request) {
           story_min: rec.story_min,
           reels_count: rec.reels_count,
           reel_min: rec.reel_min,
+          posts_count: dayPosts.length,
+          carousels_count: carouselsCount,
+          single_posts_count: singlePostsCount,
           status: rec.status as DailyStatus,
           work_pct: workPct,
           reel_views: rec.reel_views_that_day,
@@ -169,6 +191,7 @@ export async function GET(request: Request) {
             dateKey,
             rec.reel_ids
           ),
+          posts: dayPosts,
         };
       };
 
@@ -184,6 +207,9 @@ export async function GET(request: Request) {
         let totalStoriesTarget = 0;
         let totalReels = 0;
         let totalReelsTarget = 0;
+        let totalPosts = 0;
+        let totalCarousels = 0;
+        let totalSinglePosts = 0;
         let workPctSum = 0;
         let workPctCount = 0;
         let viewsSum = 0;
@@ -194,6 +220,9 @@ export async function GET(request: Request) {
           totalStoriesTarget += d.story_min;
           totalReels += d.reels_count;
           totalReelsTarget += d.reel_min;
+          totalPosts += d.posts_count;
+          totalCarousels += d.carousels_count;
+          totalSinglePosts += d.single_posts_count;
           if (d.status === "complete") daysComplete++;
           else if (d.status === "partial") daysPartial++;
           else if (d.status === "missed") daysMissed++;
@@ -229,6 +258,9 @@ export async function GET(request: Request) {
           totalStoriesTarget,
           totalReels,
           totalReelsTarget,
+          totalPosts,
+          totalCarousels,
+          totalSinglePosts,
           reelViews7d: hasViews ? viewsSum : null,
         };
       };

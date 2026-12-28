@@ -299,7 +299,7 @@ export async function fetchAndValidateAccount(
 
   if (!allowed.includes(accountTypeRaw)) {
     throw new InstagramApiError({
-      message: `Account @${raw.username || "unknown"} has account_type "${raw.account_type || "UNKNOWN"}". PageTracker only accepts Instagram Business or Creator accounts. Switch the account to Professional in Instagram Settings and reconnect.`,
+      message: `Account @${raw.username || "unknown"} has account_type "${raw.account_type || "UNKNOWN"}". ClubX Tracker only accepts Instagram Business or Creator accounts. Switch the account to Professional in Instagram Settings and reconnect.`,
       status: 400,
     });
   }

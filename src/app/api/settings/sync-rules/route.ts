@@ -37,11 +37,13 @@ export async function PUT(request: Request) {
     month_start_day?: number;
     default_story_min?: number;
     default_reel_min?: number;
+    default_post_min?: number;
     sync_frequency_minutes?: number;
     page_overrides?: Array<{
       id: string;
       story_min: number | null;
       reel_min: number | null;
+      post_min?: number | null;
       monthly_views_target: number | null;
     }>;
   };
@@ -86,6 +88,10 @@ export async function PUT(request: Request) {
       body.default_reel_min !== undefined
         ? Math.max(0, Math.round(body.default_reel_min))
         : undefined,
+    default_post_min:
+      body.default_post_min !== undefined
+        ? Math.max(0, Math.round(body.default_post_min))
+        : undefined,
     sync_frequency_minutes:
       body.sync_frequency_minutes !== undefined
         ? Math.max(15, Math.min(1440, Math.round(body.sync_frequency_minutes)))
@@ -103,6 +109,12 @@ export async function PUT(request: Request) {
           ov.reel_min === null || ov.reel_min === undefined
             ? null
             : Math.max(0, Math.round(ov.reel_min)),
+        post_min:
+          ov.post_min === undefined
+            ? undefined
+            : ov.post_min === null
+              ? null
+              : Math.max(0, Math.round(ov.post_min)),
         monthly_views_target:
           ov.monthly_views_target === null ||
           ov.monthly_views_target === undefined ||

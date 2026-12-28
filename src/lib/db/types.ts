@@ -3,6 +3,7 @@ export type ProfileStatus = "active" | "invited";
 export type PageStatus = "active" | "paused" | "error";
 export type AccountType = "BUSINESS" | "MEDIA_CREATOR" | "CREATOR";
 export type DailyStatus = "complete" | "partial" | "missed" | "incomplete";
+export type ContentKind = "reel" | "carousel" | "post";
 export type TokenAction = "refresh" | "fail" | "expire_warning";
 export type TokenKind = "unified_suat" | "instagram_login";
 export type AlertType =
@@ -17,9 +18,15 @@ export interface Profile {
   name: string;
   role: UserRole;
   status: ProfileStatus;
+  has_password?: boolean;
   invited_by: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** Server-only profile row including salted scrypt password_hash (NEVER sent to client) */
+export interface ProfileInternal extends Profile {
+  password_hash?: string | null;
 }
 
 export interface AlertRules {
@@ -43,6 +50,8 @@ export interface AppConfig {
   month_start_day: number;
   default_story_min: number;
   default_reel_min: number;
+  /** Optional daily Posts/Carousels target (0 = tracked only, non-blocking) */
+  default_post_min: number;
   sync_frequency_minutes: number;
   alert_rules: AlertRules;
   updated_at: string;
@@ -62,6 +71,8 @@ export interface AppConfigPublic {
   month_start_day: number;
   default_story_min: number;
   default_reel_min: number;
+  /** Optional daily Posts/Carousels target (0 = tracked only, non-blocking) */
+  default_post_min: number;
   sync_frequency_minutes: number;
   alert_rules: AlertRules;
   updated_at: string;
@@ -85,6 +96,7 @@ export interface PageInternal {
   last_error: string | null;
   story_min: number | null;
   reel_min: number | null;
+  post_min: number | null;
   monthly_views_target: number | null;
   created_at: string;
   updated_at: string;
@@ -108,6 +120,7 @@ export interface PageSafe {
   last_error: string | null;
   story_min: number | null;
   reel_min: number | null;
+  post_min: number | null;
   monthly_views_target: number | null;
   created_at: string;
   updated_at: string;
@@ -125,6 +138,8 @@ export interface MediaItem {
   id: string;
   page_id: string;
   media_product_type: string;
+  /** Instagram Graph API media_type: VIDEO | CAROUSEL_ALBUM | IMAGE */
+  media_type?: string | null;
   posted_at: string;
   permalink: string | null;
   caption: string | null;

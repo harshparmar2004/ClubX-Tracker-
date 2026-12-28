@@ -7,12 +7,29 @@ import {
   computeTokenFingerprint,
   decryptSecret,
   encryptSecret,
+  hashPassword,
   maskSecret,
   redactSecrets,
   signToken,
+  verifyPassword,
   verifySignedToken,
 } from "../src/lib/crypto";
 import { computeDailyStatus, summarizeCompliance } from "../src/lib/metrics/status";
+import {
+  computeDailyLevel,
+  computeDailyWorkPercent,
+  computeMonthlyLevel,
+} from "../src/lib/metrics/levels";
+import {
+  classifyContentKind,
+  formatPostsCarouselsSummary,
+  getContentKindLabel,
+  isTrackableFeedMedia,
+} from "../src/lib/metrics/media";
+import {
+  buildDailyBehindReport,
+  buildWeeklyBehindReport,
+} from "../src/lib/format-report";
 import {
   buildCumulativeMonthlyViewsSeries,
   computeMonthlyReelViews,
@@ -225,6 +242,7 @@ const mockPage: PageSafe = {
   last_error: null,
   story_min: 15,
   reel_min: 1,
+  post_min: null,
   monthly_views_target: null,
   created_at: "",
   updated_at: "",
@@ -352,4 +370,195 @@ assert.equal(livePlan.counts.hot_0_7d, 1, "daily_live must refresh hot reels old
 assert.equal(livePlan.counts.archive_31d_plus, 0, "daily_live must skip 31+d archive reels for speed");
 assert.equal(livePlan.selected[0]?.reel.id, "r_hot_stale");
 
-console.log("ALL CORE ASSERTIONS PASSED (crypto, secret redaction, status/incomplete rules, grace window, IST 10 PM cutoff, monthly reel views accumulation, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, NULL preservation).");
+// 13. Option 1: Reels + Carousels + Photo Posts tracking, non-blocking post target (default 0), & full labels
+assert.equal(
+  classifyContentKind({ media_product_type: "REELS", media_type: "VIDEO" }),
+  "reel"
+);
+assert.equal(
+  classifyContentKind({ media_product_type: "FEED", media_type: "CAROUSEL_ALBUM" }),
+  "carousel"
+);
+assert.equal(
+  classifyContentKind({ media_product_type: "FEED", media_type: "IMAGE" }),
+  "post"
+);
+assert.equal(isTrackableFeedMedia({ media_product_type: "STORY" }), false);
+assert.equal(isTrackableFeedMedia({ media_product_type: "FEED", media_type: "CAROUSEL_ALBUM" }), true);
+assert.equal(getContentKindLabel("reel", true), "Reels");
+assert.equal(getContentKindLabel("carousel", false), "Carousel");
+assert.equal(getContentKindLabel("post", true), "Posts");
+assert.equal(formatPostsCarouselsSummary(1, 2), "1 Carousel · 2 Posts");
+
+// Optional postMin=0 never blocks completion when 15 Stories + 2 Reels met
+assert.equal(
+  computeDailyStatus({
+    storiesCount: 15,
+    reelsCount: 2,
+    postsCount: 0,
+    storyMin: 15,
+    reelMin: 2,
+    postMin: 0,
+    isSyncUnreliable: false,
+  }),
+  "complete"
+);
+// Posting only a Carousel counts as partial (activity seen), not missed
+assert.equal(
+  computeDailyStatus({
+    storiesCount: 0,
+    reelsCount: 0,
+    postsCount: 1,
+    storyMin: 15,
+    reelMin: 2,
+    postMin: 0,
+    isSyncUnreliable: false,
+  }),
+  "partial"
+);
+// Explicit postMin=1 requires at least 1 Post/Carousel to earn complete
+assert.equal(
+  computeDailyStatus({
+    storiesCount: 15,
+    reelsCount: 2,
+    postsCount: 0,
+    storyMin: 15,
+    reelMin: 2,
+    postMin: 1,
+    isSyncUnreliable: false,
+  }),
+  "partial"
+);
+
+// Monthly views combines Reels + Carousels + Posts cleanly while preserving per-format breakdown
+const mixedMedia: MediaItem[] = [
+  { id: "m_reel", page_id: "p1", media_product_type: "REELS", media_type: "VIDEO", posted_at: "2026-12-10T10:00:00Z", permalink: "https://www.instagram.com/reel/abc/", caption: null, first_seen_at: "" },
+  { id: "m_carousel", page_id: "p1", media_product_type: "FEED", media_type: "CAROUSEL_ALBUM", posted_at: "2026-12-12T10:00:00Z", permalink: "https://www.instagram.com/p/def/", caption: null, first_seen_at: "" },
+  { id: "m_post", page_id: "p1", media_product_type: "FEED", media_type: "IMAGE", posted_at: "2026-12-14T10:00:00Z", permalink: "https://www.instagram.com/p/ghi/", caption: null, first_seen_at: "" },
+];
+const mixedSnaps: MediaSnapshot[] = [
+  { id: 901, media_id: "m_reel", captured_at: "2026-12-20T10:00:00Z", views: 5000, reach: 4000, likes: 200, comments: 10, shares: 30, saved: 50 },
+  { id: 902, media_id: "m_carousel", captured_at: "2026-12-20T10:00:00Z", views: 2500, reach: 1900, likes: 120, comments: 6, shares: 12, saved: 40 },
+  { id: 903, media_id: "m_post", captured_at: "2026-12-20T10:00:00Z", views: 1000, reach: 800, likes: 50, comments: 2, shares: 5, saved: 10 },
+];
+const mixedMonthly = computeMonthlyReelViews({
+  reels: mixedMedia,
+  snapshots: mixedSnaps,
+  cycle: dec,
+});
+assert.equal(mixedMonthly.cycleReelViews, 8500, "Monthly views must combine Reels + Carousels + Posts");
+assert.equal(mixedMonthly.cycleReelOnlyViews, 5000);
+assert.equal(mixedMonthly.cycleFeedPostViews, 3500);
+assert.equal(mixedMonthly.reelsPublishedInCycle, 1);
+assert.equal(mixedMonthly.carouselsPublishedInCycle, 1);
+assert.equal(mixedMonthly.postsPublishedInCycle, 1);
+
+const mixedSyncPlan = selectReelsForSnapshotSync({
+  reels: mixedMedia,
+  latestSnapTimeByMedia: new Map(),
+  now: new Date("2026-12-15T12:00:00Z"),
+  timeZone: "Asia/Kolkata",
+});
+assert.equal(mixedSyncPlan.selected.length, 3, "Sync scheduler must snapshot Reels, Carousels, and Posts");
+
+// 14. WhatsApp / Team Behind Report formatters (full words, zero secrets)
+const dailyReport = buildDailyBehindReport({
+  dateKey: "2026-12-27",
+  timezone: "Asia/Kolkata",
+  cutoffLabel: "10:00 PM",
+  rows: [
+    {
+      city_name: "ClubX Mumbai",
+      username: "clubx.mumbai",
+      owner_label: "Rahul",
+      stories_count: 11,
+      story_min: 15,
+      reels_count: 1,
+      reel_min: 2,
+      stories_short: 4,
+      reels_short: 1,
+      status: "partial",
+    },
+    {
+      city_name: "ClubX Delhi",
+      username: "clubx.delhi",
+      owner_label: "Priya",
+      stories_count: 15,
+      story_min: 15,
+      reels_count: 2,
+      reel_min: 2,
+      stories_short: 0,
+      reels_short: 0,
+      status: "complete",
+    },
+  ],
+});
+assert.ok(dailyReport.includes("ClubX Tracker — Daily Check"));
+assert.ok(dailyReport.includes("1/2 pages met target"));
+assert.ok(dailyReport.includes("Short 4 Stories, 1 Reel"));
+assert.equal(dailyReport.includes("ClubX Delhi"), false, "Complete pages must not appear in Behind list");
+
+const weeklyReport = buildWeeklyBehindReport({
+  startDateKey: "2026-12-21",
+  endDateKey: "2026-12-27",
+  fleetRatePct: 62.5,
+  rows: [
+    {
+      city_name: "ClubX Mumbai",
+      username: "clubx.mumbai",
+      owner_label: "Rahul",
+      completion_pct: 57.1,
+      days_complete: 4,
+      countable_days: 7,
+      days_missed: 1,
+      total_stories: 80,
+      total_reels: 10,
+    },
+  ],
+});
+assert.ok(weeklyReport.includes("ClubX Tracker — Weekly Check"));
+assert.ok(weeklyReport.includes("1 missed day"));
+assert.ok(weeklyReport.includes("80 Stories, 10 Reels"));
+
+// 15. Salted scrypt password hashing + verification + log redaction
+const pwHashA = hashPassword("ClubX_SuperSecret#2026");
+const pwHashB = hashPassword("ClubX_SuperSecret#2026");
+assert.ok(pwHashA.startsWith("scrypt:v1:"), "password hash must use scrypt:v1 prefix");
+assert.notEqual(pwHashA, pwHashB, "each password hash must use a unique random salt");
+assert.equal(verifyPassword("ClubX_SuperSecret#2026", pwHashA), true);
+assert.equal(verifyPassword("WrongPassword123", pwHashA), false);
+assert.equal(verifyPassword("ClubX_SuperSecret#2026", null), false);
+assert.equal(verifyPassword("ClubX_SuperSecret#2026", "plaintext"), false);
+assert.ok(
+  redactSecrets(`Failed hash=${pwHashA}`).includes("[REDACTED_PASSWORD_HASH]"),
+  "scrypt password hashes must be scrubbed by redactSecrets"
+);
+
+// 16. Company Live Board daily achievement levels & monthly tiers
+assert.equal(
+  computeDailyWorkPercent({ storiesCount: 15, storyMin: 15, reelsCount: 2, reelMin: 2 }),
+  100
+);
+assert.equal(
+  computeDailyLevel({ storiesCount: 15, storyMin: 15, reelsCount: 2, reelMin: 2 }).level,
+  4
+);
+assert.equal(
+  computeDailyLevel({ storiesCount: 12, storyMin: 15, reelsCount: 1, reelMin: 2 }).level,
+  3
+);
+assert.equal(
+  computeDailyLevel({ storiesCount: 2, storyMin: 15, reelsCount: 1, reelMin: 2 }).level,
+  2
+);
+assert.equal(
+  computeDailyLevel({ storiesCount: 0, storyMin: 15, reelsCount: 0, reelMin: 2 }).level,
+  1
+);
+assert.equal(computeMonthlyLevel({ complianceRate: 94.5, countableDays: 20 }).tier, "S");
+assert.equal(computeMonthlyLevel({ complianceRate: 84.0, countableDays: 20 }).tier, "A");
+assert.equal(computeMonthlyLevel({ complianceRate: 68.0, countableDays: 20 }).tier, "B");
+assert.equal(computeMonthlyLevel({ complianceRate: 40.0, countableDays: 20 }).tier, "C");
+assert.equal(computeMonthlyLevel({ complianceRate: null, countableDays: 0 }).tier, "NA");
+
+console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10 PM cutoff, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, NULL preservation).");

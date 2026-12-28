@@ -13,6 +13,7 @@ import {
 } from "@/lib/db/repository";
 import type { DailyRecord, PageSafe } from "@/lib/db/types";
 import { buildLatestSnapshotMap } from "@/lib/metrics/analytics";
+import { classifyContentKind, isTrackableFeedMedia } from "@/lib/metrics/media";
 import {
   assessSyncReliabilityForDay,
   computeDailyStatus,
@@ -30,18 +31,23 @@ const SYSTEM_CTX: AccessContext = { role: "system", userId: null };
 export interface ComputedDaySnapshot {
   storiesCount: number;
   reelsCount: number;
+  postsCount: number;
+  carouselsCount: number;
+  singlePostsCount: number;
   storyMin: number;
   reelMin: number;
+  postMin: number;
   reelViewsThatDay: number | null;
   status: DailyRecord["status"];
   storyIds: string[];
   reelIds: string[];
+  postIds: string[];
   unreliableReason: string | null;
 }
 
 /**
  * Computes the compliance numbers and status for a single (page, dateKey) window
- * in the configured timezone, using persisted stories, reels, snapshots, and sync/token logs.
+ * in the configured timezone, using persisted stories, reels, carousels/posts, snapshots, and sync/token logs.
  */
 export async function computeDayForPage(params: {
   page: PageSafe;
@@ -51,6 +57,7 @@ export async function computeDayForPage(params: {
   graceHours: number;
   defaultStoryMin: number;
   defaultReelMin: number;
+  defaultPostMin?: number;
   isLiveToday?: boolean;
 }): Promise<ComputedDaySnapshot> {
   const {
@@ -61,6 +68,7 @@ export async function computeDayForPage(params: {
     graceHours,
     defaultStoryMin,
     defaultReelMin,
+    defaultPostMin = 0,
     isLiveToday,
   } = params;
 
@@ -71,7 +79,7 @@ export async function computeDayForPage(params: {
   );
   const graceEnd = new Date(end.getTime() + graceHours * 3_600_000);
 
-  const [stories, reels, syncLogs, tokenLogs] = await Promise.all([
+  const [stories, allDayMedia, syncLogs, tokenLogs] = await Promise.all([
     listStories(SYSTEM_CTX, {
       pageId: page.id,
       sinceIso: start.toISOString(),
@@ -79,7 +87,6 @@ export async function computeDayForPage(params: {
     }),
     listMedia(SYSTEM_CTX, {
       pageId: page.id,
-      productType: "REELS",
       sinceIso: start.toISOString(),
       untilIso: end.toISOString(),
     }),
@@ -93,16 +100,28 @@ export async function computeDayForPage(params: {
     }),
   ]);
 
+  const trackableMedia = allDayMedia.filter(isTrackableFeedMedia);
+  const reels = trackableMedia.filter((m) => classifyContentKind(m) === "reel");
+  const carousels = trackableMedia.filter(
+    (m) => classifyContentKind(m) === "carousel"
+  );
+  const singlePosts = trackableMedia.filter(
+    (m) => classifyContentKind(m) === "post"
+  );
+  const feedPosts = [...carousels, ...singlePosts];
+
   const reelIds = reels.map((r) => r.id);
+  const postIds = feedPosts.map((p) => p.id);
+  const allMediaIds = [...reelIds, ...postIds];
   const snapshots =
-    reelIds.length > 0
-      ? await listMediaSnapshots(SYSTEM_CTX, { mediaIds: reelIds })
+    allMediaIds.length > 0
+      ? await listMediaSnapshots(SYSTEM_CTX, { mediaIds: allMediaIds })
       : [];
   const latestMap = buildLatestSnapshotMap(snapshots);
 
   let viewsSum = 0;
   let hasViewData = false;
-  for (const id of reelIds) {
+  for (const id of allMediaIds) {
     const snap = latestMap.get(id);
     if (snap && snap.views !== null) {
       viewsSum += snap.views;
@@ -112,6 +131,7 @@ export async function computeDayForPage(params: {
 
   const storyMin = page.story_min ?? defaultStoryMin;
   const reelMin = page.reel_min ?? defaultReelMin;
+  const postMin = page.post_min ?? defaultPostMin;
 
   let unreliable = false;
   let unreliableReason: string | null = null;
@@ -138,20 +158,28 @@ export async function computeDayForPage(params: {
   const status = computeDailyStatus({
     storiesCount: stories.length,
     reelsCount: reels.length,
+    postsCount: feedPosts.length,
     storyMin,
     reelMin,
+    postMin,
     isSyncUnreliable: unreliable,
   });
 
   return {
     storiesCount: stories.length,
     reelsCount: reels.length,
+    postsCount: feedPosts.length,
+    carouselsCount: carousels.length,
+    singlePostsCount: singlePosts.length,
     storyMin,
     reelMin,
-    reelViewsThatDay: reelIds.length === 0 ? null : hasViewData ? viewsSum : null,
+    postMin,
+    reelViewsThatDay:
+      allMediaIds.length === 0 ? null : hasViewData ? viewsSum : null,
     status,
     storyIds: stories.map((s) => s.id),
     reelIds,
+    postIds,
     unreliableReason,
   };
 }
@@ -248,6 +276,7 @@ export async function runCloseDayJob(now = new Date()): Promise<{
         graceHours: config.day_grace_hours,
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
+        defaultPostMin: config.default_post_min,
       });
 
       const saved = await saveDailyRecord(SYSTEM_CTX, {

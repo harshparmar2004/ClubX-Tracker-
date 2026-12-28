@@ -31,6 +31,7 @@ import {
   buildDayReelsLookup,
   buildReelsWithMetrics,
   computePageCycleMetrics,
+  getPostsForPageDate,
   getReelsForPageDate,
 } from "@/lib/metrics/analytics";
 import {
@@ -86,7 +87,7 @@ export async function GET(
   const [stories, reels, dailyRecords, followerSnaps, syncLogs, tokenLogs] =
     await Promise.all([
       listStories(auth.ctx, { pageId: id }),
-      listMedia(auth.ctx, { pageId: id, productType: "REELS" }),
+      listMedia(auth.ctx, { pageId: id }),
       listDailyRecords(auth.ctx, { pageId: id }),
       listFollowerSnapshots(auth.ctx, { pageId: id }),
       listSyncLogs(auth.ctx, { pageId: id, limit: 20 }),
@@ -140,6 +141,14 @@ export async function GET(
 
   const buildWeekDay = (dateKey: string) => {
     const isToday = dateKey === todayKey;
+    const dayPosts = getPostsForPageDate(dayReelsLookup, id, dateKey);
+    const carouselsCount = dayPosts.filter(
+      (p) => p.content_kind === "carousel"
+    ).length;
+    const singlePostsCount = dayPosts.filter(
+      (p) => p.content_kind === "post"
+    ).length;
+
     if (isToday) {
       const totalTasks = today.storyMin + today.reelMin;
       const doneTasks =
@@ -159,10 +168,14 @@ export async function GET(
         story_min: today.storyMin,
         reels_count: today.reelsCount,
         reel_min: today.reelMin,
+        posts_count: dayPosts.length,
+        carousels_count: carouselsCount,
+        single_posts_count: singlePostsCount,
         work_pct: workPct,
         reel_views: today.reelViewsThatDay,
         locked_at: null as string | null,
         reels: getReelsForPageDate(dayReelsLookup, id, dateKey),
+        posts: dayPosts,
       };
     }
 
@@ -176,10 +189,14 @@ export async function GET(
         story_min: effectiveStoryMin,
         reels_count: 0,
         reel_min: effectiveReelMin,
+        posts_count: dayPosts.length,
+        carousels_count: carouselsCount,
+        single_posts_count: singlePostsCount,
         work_pct: null,
         reel_views: null as number | null,
         locked_at: null as string | null,
         reels: getReelsForPageDate(dayReelsLookup, id, dateKey),
+        posts: dayPosts,
       };
     }
 
@@ -201,10 +218,14 @@ export async function GET(
       story_min: rec.story_min,
       reels_count: rec.reels_count,
       reel_min: rec.reel_min,
+      posts_count: dayPosts.length,
+      carousels_count: carouselsCount,
+      single_posts_count: singlePostsCount,
       work_pct: workPct,
       reel_views: rec.reel_views_that_day,
       locked_at: rec.locked_at,
       reels: getReelsForPageDate(dayReelsLookup, id, dateKey, rec.reel_ids),
+      posts: dayPosts,
     };
   };
 

@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Download,
   ExternalLink,
   Eye,
@@ -26,6 +27,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { ModalDrawer } from "@/components/ui/ModalDrawer";
 import { ProgressBar } from "@/components/ui/ProgressBar";
@@ -35,7 +37,7 @@ import {
   type DayReelLinkItem,
 } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
-import type { DailyStatus, PageStatus, Story } from "@/lib/db/types";
+import type { ContentKind, DailyStatus, PageStatus, Story } from "@/lib/db/types";
 import {
   extractReelShortCode,
   formatCompact,
@@ -44,6 +46,11 @@ import {
   formatPct,
   formatRelativeTime,
 } from "@/lib/format";
+import {
+  formatPostsCarouselsSummary,
+  getContentKindLabel,
+} from "@/lib/metrics/media";
+import { buildDailyBehindReport } from "@/lib/format-report";
 import { addDaysToDateKey, formatHourLabel12h } from "@/lib/metrics/timezone";
 
 interface TrackerRow {
@@ -56,14 +63,19 @@ interface TrackerRow {
   date: string;
   stories_count: number;
   reels_count: number;
+  posts_count?: number;
+  carousels_count?: number;
+  single_posts_count?: number;
   story_min: number;
   reel_min: number;
+  post_min?: number;
   stories_short: number;
   reels_short: number;
   stories_done: boolean;
   reels_done: boolean;
   reel_views_that_day: number | null;
   reels?: DayReelLinkItem[];
+  posts?: DayReelLinkItem[];
   status: DailyStatus;
   locked_at: string | null;
   is_behind: boolean;
@@ -71,6 +83,7 @@ interface TrackerRow {
   cycle_reel_views: number | null;
   cycle_views_gained: number | null;
   cycle_reels_count: number;
+  cycle_posts_count?: number;
   cycle_completion_pct: number | null;
   monthly_views_target: number | null;
   target_progress_pct: number | null;
@@ -116,6 +129,9 @@ interface DailyTrackerData {
     totalStoriesTarget: number;
     totalReels: number;
     totalReelsTarget: number;
+    totalPosts?: number;
+    totalCarousels?: number;
+    totalSinglePosts?: number;
   };
   rows: TrackerRow[];
 }
@@ -232,6 +248,7 @@ export default function DailyTrackerPage() {
 
   const [backfillingId, setBackfillingId] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [copiedBehind, setCopiedBehind] = useState(false);
   const [fleetSync, setFleetSync] = useState<SyncJobState | null>(null);
   const [syncBannerDismissedJobId, setSyncBannerDismissedJobId] = useState<string | null>(null);
   const [syncCooldownNotice, setSyncCooldownNotice] = useState<string | null>(null);
@@ -245,6 +262,20 @@ export default function DailyTrackerPage() {
       posted_at: string;
       permalink: string | null;
       caption: string | null;
+      content_kind?: ContentKind;
+      views: number | null;
+      reach: number | null;
+      likes: number | null;
+      comments: number | null;
+      shares: number | null;
+      saved: number | null;
+    }>;
+    posts: Array<{
+      id: string;
+      posted_at: string;
+      permalink: string | null;
+      caption: string | null;
+      content_kind?: ContentKind;
       views: number | null;
       reach: number | null;
       likes: number | null;
@@ -389,7 +420,11 @@ export default function DailyTrackerPage() {
       `/api/daily-tracker?date=${encodeURIComponent(row.date)}&detailPageId=${encodeURIComponent(row.page_id)}`
     );
     const d = await res.json();
-    setDrawerItems({ stories: d.stories || [], reels: d.reels || [] });
+    setDrawerItems({
+      stories: d.stories || [],
+      reels: d.reels || [],
+      posts: d.posts || [],
+    });
   };
 
   const handleBackfill = async (row: TrackerRow) => {
@@ -641,9 +676,37 @@ export default function DailyTrackerPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `pagetracker-daily-${data.dateKey}.csv`;
+    a.download = `clubx-tracker-daily-${data.dateKey}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleCopyBehindReport = async () => {
+    if (!data) return;
+    const text = buildDailyBehindReport({
+      dateKey: data.dateKey,
+      timezone: data.timezone,
+      cutoffLabel: formatHourLabel12h(data.dailyCutoffHour ?? 22),
+      rows: filteredRows.map((r) => ({
+        city_name: r.city_name,
+        username: r.username,
+        owner_label: r.owner_label,
+        stories_count: r.stories_count,
+        story_min: r.story_min,
+        reels_count: r.reels_count,
+        reel_min: r.reel_min,
+        stories_short: r.stories_short,
+        reels_short: r.reels_short,
+        status: r.status,
+      })),
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedBehind(true);
+      setTimeout(() => setCopiedBehind(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   if (!data) return <PageSkeleton />;
@@ -675,135 +738,142 @@ export default function DailyTrackerPage() {
 
   return (
     <div className="space-y-4">
-      {/* 1. Header + Deadline Status + Date Controls */}
-      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-lg font-semibold tracking-tight text-fg">
-              Daily Task Tracker
-            </h1>
-            {data.isToday ? (
-              data.dayWindow?.cutoffPassed ? (
-                <span className="glow-border glow-success inline-flex items-center gap-1.5 rounded-md border border-success-border bg-success-soft px-2 py-0.5 text-[11px] font-semibold text-success">
-                  <Lock className="h-3 w-3" />
-                  Cutoff Reached ({formatHourLabel12h(data.dailyCutoffHour ?? 22)}) &middot; Ready for{" "}
-                  {formatHourLabel12h(data.managerReviewTime ?? "22:30")} Check
-                </span>
-              ) : (
-                <span className="glow-border glow-1 inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] font-semibold text-fg-muted tabular-nums">
-                  <Clock className="h-3 w-3 text-primary-light" />
-                  Cutoff {formatHourLabel12h(data.dailyCutoffHour ?? 22)}
-                  {data.dayWindow?.msUntilDeadline !== undefined
-                    ? ` · ${formatCountdown(data.dayWindow.msUntilDeadline)}`
-                    : ""}
-                </span>
-              )
-            ) : (
-              <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] font-semibold text-fg-muted">
-                <Lock className="h-3 w-3 text-fg-subtle" />
-                Finalized Day Record
+      {/* 1. Header + Deadline Status + Date Controls (unified 64px top navbar) */}
+      <PageHeaderBar
+        title="Daily Task Tracker"
+        badges={
+          data.isToday ? (
+            data.dayWindow?.cutoffPassed ? (
+              <span className="glow-border glow-success inline-flex items-center gap-1 rounded-md border border-success-border bg-success-soft px-2 py-0.5 text-[10.5px] font-semibold text-success">
+                <Lock className="h-3 w-3" />
+                Cutoff Reached ({formatHourLabel12h(data.dailyCutoffHour ?? 22)})
               </span>
+            ) : (
+              <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold text-fg-muted tabular-nums">
+                <Clock className="h-3 w-3 text-primary-light" />
+                Cutoff {formatHourLabel12h(data.dailyCutoffHour ?? 22)}
+                {data.dayWindow?.msUntilDeadline !== undefined
+                  ? ` · ${formatCountdown(data.dayWindow.msUntilDeadline)}`
+                  : ""}
+              </span>
+            )
+          ) : (
+            <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold text-fg-muted">
+              <Lock className="h-3 w-3 text-fg-subtle" />
+              Finalized Day
+            </span>
+          )
+        }
+        subtitle={
+          <>
+            {data.defaultStoryMin ?? 15} stories + {data.defaultReelMin ?? 2}{" "}
+            {(data.defaultReelMin ?? 2) === 1 ? "reel" : "reels"} &middot; 12 AM–
+            {formatHourLabel12h(data.dailyCutoffHour ?? 22)}{" "}
+            {data.timezone === "Asia/Kolkata" ? "IST" : data.timezone} &middot;
+            Review {formatHourLabel12h(data.managerReviewTime ?? "22:30")}
+            {data.cycle?.label ? ` · ${data.cycle.label}` : ""}
+          </>
+        }
+        actions={
+          <>
+            {data.isAdmin && (
+              <button
+                type="button"
+                disabled={startingFleetSync || fleetSync?.status === "running"}
+                onClick={() => handleStartLiveSync(false)}
+                title={
+                  fleetSync?.lastSyncedAt
+                    ? `Last synced ${formatRelativeTime(fleetSync.lastSyncedAt)} · Pulls live stories, new reels, and fresh views across all connected pages`
+                    : "Pull live stories, new reels, and fresh views across all connected pages"
+                }
+                className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${
+                    startingFleetSync || fleetSync?.status === "running"
+                      ? "animate-spin"
+                      : ""
+                  }`}
+                />
+                {fleetSync?.status === "running"
+                  ? `Syncing ${fleetSync.completedPages}/${fleetSync.totalPages || "..."}`
+                  : startingFleetSync
+                    ? "Starting..."
+                    : fleetSync && fleetSync.cooldownRemainingSeconds > 0
+                      ? `Sync Live (${fleetSync.cooldownRemainingSeconds}s)`
+                      : "Sync Live"}
+              </button>
             )}
-          </div>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            Daily checklist ({data.defaultStoryMin ?? 15} stories +{" "}
-            {data.defaultReelMin ?? 2}{" "}
-            {(data.defaultReelMin ?? 2) === 1 ? "reel" : "reels"} minimum) &middot; 12:00 AM &rarr;{" "}
-            <strong className="font-medium text-fg">
-              {formatHourLabel12h(data.dailyCutoffHour ?? 22)}
-            </strong>{" "}
-            <strong className="font-medium text-fg">
-              {data.timezone === "Asia/Kolkata" ? "IST (Asia/Kolkata)" : data.timezone}
-            </strong>{" "}
-            &middot; Manager review at{" "}
-            <strong className="font-medium text-fg">
-              {formatHourLabel12h(data.managerReviewTime ?? "22:30")}
-            </strong>
-            {data.cycle?.label ? (
-              <>
-                {" "}
-                &middot; Cycle{" "}
-                <strong className="font-medium text-fg">
-                  {data.cycle.label}
-                </strong>
-              </>
-            ) : null}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {data.isAdmin && (
-            <button
-              type="button"
-              disabled={startingFleetSync || fleetSync?.status === "running"}
-              onClick={() => handleStartLiveSync(false)}
-              title={
-                fleetSync?.lastSyncedAt
-                  ? `Last synced ${formatRelativeTime(fleetSync.lastSyncedAt)} · Pulls live stories, new reels, and fresh views across all connected pages`
-                  : "Pull live stories, new reels, and fresh views across all connected pages"
-              }
-              className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${
-                  startingFleetSync || fleetSync?.status === "running"
-                    ? "animate-spin"
-                    : ""
-                }`}
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, -1))}
+                className="btn-secondary-dark rounded-lg p-1.5"
+                aria-label="Previous day"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <input
+                type="date"
+                max={data.todayKey}
+                value={data.dateKey}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="input-dark rounded-lg px-2 py-1 text-xs font-semibold tabular-nums"
               />
-              {fleetSync?.status === "running"
-                ? `Syncing ${fleetSync.completedPages}/${fleetSync.totalPages || "..."}`
-                : startingFleetSync
-                  ? "Starting..."
-                  : fleetSync && fleetSync.cooldownRemainingSeconds > 0
-                    ? `Sync Live (${fleetSync.cooldownRemainingSeconds}s)`
-                    : "Sync Live Updates"}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, -1))}
-            className="btn-secondary-dark rounded-lg p-1.5"
-            aria-label="Previous day"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <input
-            type="date"
-            max={data.todayKey}
-            value={data.dateKey}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-semibold tabular-nums"
-          />
-          <button
-            type="button"
-            disabled={data.isToday}
-            onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, 1))}
-            className="btn-secondary-dark rounded-lg p-1.5"
-            aria-label="Next day"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-          {!data.isToday && (
+              <button
+                type="button"
+                disabled={data.isToday}
+                onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, 1))}
+                className="btn-secondary-dark rounded-lg p-1.5"
+                aria-label="Next day"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {!data.isToday && (
+              <button
+                type="button"
+                onClick={() => setSelectedDate(data.todayKey)}
+                className="rounded-lg border border-primary-border bg-primary-soft px-2 py-1.5 text-xs font-semibold text-primary-light transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
+              >
+                Today
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setSelectedDate(data.todayKey)}
-              className="rounded-lg border border-primary-border bg-primary-soft px-2.5 py-1.5 text-xs font-semibold text-primary-light transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
+              onClick={handleCopyBehindReport}
+              title="Copy WhatsApp / Slack follow-up message listing every page behind target"
+              className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
             >
-              Jump to Today
+              {copiedBehind ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-success" />
+                  <span className="text-success">Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-primary-light" />
+                  <span>Copy Behind</span>
+                  {scopedStats.partial + scopedStats.missed > 0 && (
+                    <span className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-warning">
+                      {scopedStats.partial + scopedStats.missed}
+                    </span>
+                  )}
+                </>
+              )}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            title="Export daily checklist with saved live Reel links"
-            className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
-          >
-            <Download className="h-3.5 w-3.5" />
-            CSV
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              title="Export daily checklist with saved live Reel links"
+              className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              CSV
+            </button>
+          </>
+        }
+      />
 
       {/* Live On-Demand Sync Progress / Result Banner */}
       {fleetSync?.status === "running" && (
@@ -1253,8 +1323,195 @@ export default function DailyTrackerPage() {
             />
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[960px] table-fixed border-collapse text-left text-xs">
+          <>
+            {/* Mobile-First Manager Cards (< 768px — zero horizontal scroll for 10:30 PM phone checks) */}
+            <div className="divide-y divide-border md:hidden">
+              {paginatedRows.map((row) => {
+                const work = computeDailyWork(row);
+                const monthlyVal =
+                  viewsMetricMode === "cycle"
+                    ? row.cycle_reel_views
+                    : row.cycle_views_gained;
+                const pctCls =
+                  work.pct === null
+                    ? "text-incomplete"
+                    : work.pct === 100
+                      ? "text-success"
+                      : work.pct === 0
+                        ? "text-danger"
+                        : "text-warning";
+
+                return (
+                  <div
+                    key={row.page_id}
+                    className={`border-l-[3px] bg-surface p-3.5 space-y-3 ${ROW_EDGE_COLOR[row.status]}`}
+                  >
+                    {/* Top row: Page identity + Verdict & Work % */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <Link
+                            href={`/pages/${row.page_id}`}
+                            className="truncate font-display text-sm font-semibold text-fg hover:text-primary-light"
+                          >
+                            {row.city_name}
+                          </Link>
+                          {row.locked_at && (
+                            <Lock className="h-3 w-3 shrink-0 text-fg-subtle" />
+                          )}
+                        </div>
+                        <div className="truncate text-[11px] text-fg-muted">
+                          {row.username ? `@${row.username}` : "Unconnected"}
+                          {row.owner_label ? ` · ${row.owner_label}` : ""}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 text-right">
+                        <div
+                          className={`font-display text-sm font-bold tabular-nums leading-none ${pctCls}`}
+                        >
+                          {work.pct !== null ? `${work.pct}%` : "—"}
+                        </div>
+                        <div className="mt-1">
+                          {row.status === "complete" && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-success-border bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success">
+                              Met Deadline
+                            </span>
+                          )}
+                          {row.status === "partial" && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-warning-border bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning">
+                              {data.isToday ? "Behind" : "Short"}
+                            </span>
+                          )}
+                          {row.status === "missed" && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-danger-border bg-danger-soft px-1.5 py-0.5 text-[10px] font-semibold text-danger">
+                              {data.isToday ? "Nothing" : "Missed"}
+                            </span>
+                          )}
+                          {row.status === "incomplete" && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-incomplete-border bg-incomplete-soft px-1.5 py-0.5 text-[10px] font-semibold text-incomplete">
+                              Incomplete
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Stories + Reels 2-column progress strip */}
+                    <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-border bg-surface-2 p-2.5">
+                      <div>
+                        <div className="mb-1 flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-fg-muted">
+                            Stories
+                          </span>
+                          <span className="font-semibold tabular-nums text-fg">
+                            {row.stories_count}/{row.story_min}
+                          </span>
+                        </div>
+                        <ProgressBar
+                          current={row.stories_count}
+                          target={row.story_min}
+                          showFraction={false}
+                          tone={
+                            row.status === "incomplete" ? "neutral" : "accent"
+                          }
+                        />
+                      </div>
+
+                      <div className="flex flex-col justify-between">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-fg-muted">
+                            Reels
+                          </span>
+                          <span
+                            className={`font-semibold tabular-nums ${
+                              row.status === "incomplete"
+                                ? "text-incomplete"
+                                : row.reels_done
+                                  ? "text-success"
+                                  : "text-danger"
+                            }`}
+                          >
+                            {row.reels_count}/{row.reel_min} Reels
+                          </span>
+                        </div>
+                        {(row.posts_count ?? 0) > 0 ? (
+                          <span className="mt-1 inline-flex w-fit items-center rounded border border-info-border bg-info-soft px-1.5 py-0.5 text-[9.5px] font-semibold text-info">
+                            +
+                            {formatPostsCarouselsSummary(
+                              row.carousels_count ?? 0,
+                              row.single_posts_count ?? 0
+                            )}
+                          </span>
+                        ) : (
+                          <span className="mt-1 text-[10px] text-fg-subtle">
+                            {row.stories_short > 0 || row.reels_short > 0
+                              ? [
+                                  row.stories_short > 0
+                                    ? `-${row.stories_short} Stories`
+                                    : null,
+                                  row.reels_short > 0
+                                    ? `-${row.reels_short} ${row.reels_short === 1 ? "Reel" : "Reels"}`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")
+                              : "All daily minimums met"}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Live clickable content links */}
+                    <div>
+                      <ReelLinkPills
+                        reels={[...(row.reels ?? []), ...(row.posts ?? [])]}
+                        variant="column"
+                        timezone={data.timezone}
+                        emptyLabel="— No Reels or Posts yet"
+                      />
+                    </div>
+
+                    {/* Card footer: Monthly Views + Quick Actions */}
+                    <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
+                      <div className="text-[11px] tabular-nums text-fg-muted">
+                        Monthly Views:{" "}
+                        <strong className="font-semibold text-fg">
+                          {formatCompact(monthlyVal)}
+                        </strong>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openDayDetail(row)}
+                          className="btn-secondary-dark inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold"
+                        >
+                          <Eye className="h-3 w-3" />
+                          Log
+                        </button>
+                        {data.isAdmin && data.isToday && (
+                          <button
+                            type="button"
+                            disabled={syncingId === row.page_id}
+                            onClick={() => handleSyncNow(row)}
+                            className="btn-secondary-dark inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold"
+                          >
+                            <RefreshCw
+                              className={`h-3 w-3 ${syncingId === row.page_id ? "animate-spin" : ""}`}
+                            />
+                            Sync
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Compliance Grid Table (>= 768px) */}
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full min-w-[960px] table-fixed border-collapse text-left text-xs">
               <colgroup>
                 <col className="w-[17.5%]" />
                 <col className="w-[11%]" />
@@ -1300,7 +1557,7 @@ export default function DailyTrackerPage() {
                   <th className="border-r border-border px-2.5 py-2.5 whitespace-nowrap">
                     <span className="inline-flex items-center gap-1">
                       <Link2 className="h-3 w-3 text-primary" />
-                      Reel Links (Live)
+                      Content Links (Live)
                     </span>
                   </th>
                   <th className="border-r border-border px-2.5 py-2.5 whitespace-nowrap">
@@ -1401,7 +1658,7 @@ export default function DailyTrackerPage() {
                         />
                       </td>
 
-                      {/* Col 3: Reel Task */}
+                      {/* Col 3: Reel Task + Optional Carousels/Posts Badge */}
                       <td className="border-r border-border px-2.5 py-2.5 whitespace-nowrap">
                         {row.status === "incomplete" ? (
                           <span className="glow-chip-incomplete inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-incomplete-border bg-incomplete-soft px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-incomplete">
@@ -1410,22 +1667,30 @@ export default function DailyTrackerPage() {
                         ) : row.reels_done ? (
                           <span className="glow-chip-success inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-success-border bg-success-soft px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-success">
                             <Check className="h-3 w-3 shrink-0 text-success" />
-                            {row.reels_count}/{row.reel_min}
+                            {row.reels_count}/{row.reel_min} Reels
                           </span>
                         ) : (
                           <span className="glow-chip-danger inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-danger-border bg-danger-soft px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-danger">
                             <XCircle className="h-3 w-3 shrink-0 text-danger" />
-                            {row.reels_count}/{row.reel_min}
+                            {row.reels_count}/{row.reel_min} Reels
                           </span>
+                        )}
+                        {(row.posts_count ?? 0) > 0 && (
+                          <div className="mt-1">
+                            <span className="inline-flex items-center rounded-md border border-info-border bg-info-soft px-1.5 py-0.5 text-[9.5px] font-semibold tabular-nums text-info">
+                              +{formatPostsCarouselsSummary(row.carousels_count ?? 0, row.single_posts_count ?? 0)}
+                            </span>
+                          </div>
                         )}
                       </td>
 
-                      {/* Col 4: Saved Live Short Reel Links (1, 2, 3+ per day) */}
+                      {/* Col 4: Saved Live Content Links (Reels, Carousels & Posts) */}
                       <td className="border-r border-border px-2.5 py-2">
                         <ReelLinkPills
-                          reels={row.reels ?? []}
+                          reels={[...(row.reels ?? []), ...(row.posts ?? [])]}
                           variant="column"
                           timezone={data.timezone}
+                          emptyLabel="— No Reels or Posts"
                         />
                       </td>
 
@@ -1451,10 +1716,10 @@ export default function DailyTrackerPage() {
                             <div className="mt-0.5 truncate text-[10px] font-medium text-warning tabular-nums">
                               {[
                                 row.stories_short > 0
-                                  ? `-${row.stories_short}s`
+                                  ? `-${row.stories_short} Stories`
                                   : null,
                                 row.reels_short > 0
-                                  ? `-${row.reels_short}r`
+                                  ? `-${row.reels_short} ${row.reels_short === 1 ? "Reel" : "Reels"}`
                                   : null,
                               ]
                                 .filter(Boolean)
@@ -1469,7 +1734,7 @@ export default function DailyTrackerPage() {
                               {data.isToday ? "Nothing" : "Missed"}
                             </span>
                             <div className="mt-0.5 truncate text-[10px] font-medium text-danger tabular-nums">
-                              -{row.story_min}s · -{row.reel_min}r
+                              -{row.story_min} Stories · -{row.reel_min} Reels
                             </div>
                           </div>
                         )}
@@ -1578,6 +1843,7 @@ export default function DailyTrackerPage() {
               </tbody>
             </table>
           </div>
+          </>
         )}
 
         {/* Pagination footer for 50+ page fleets */}
@@ -1616,7 +1882,7 @@ export default function DailyTrackerPage() {
         title={drawerRow ? `${drawerRow.city_name} — ${drawerRow.date}` : ""}
         subtitle={
           drawerRow
-            ? `${drawerRow.stories_count}/${drawerRow.story_min} stories · ${drawerRow.reels_count}/${drawerRow.reel_min} reels · Monthly views: ${formatCompact(drawerRow.cycle_reel_views)}`
+            ? `${drawerRow.stories_count}/${drawerRow.story_min} Stories · ${drawerRow.reels_count}/${drawerRow.reel_min} Reels${(drawerRow.posts_count ?? 0) > 0 ? ` · ${formatPostsCarouselsSummary(drawerRow.carousels_count ?? 0, drawerRow.single_posts_count ?? 0)}` : ""} · Monthly views: ${formatCompact(drawerRow.cycle_reel_views)}`
             : undefined
         }
       >
@@ -1717,6 +1983,80 @@ export default function DailyTrackerPage() {
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+
+            {/* Carousels & Posts published that day */}
+            <div>
+              <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-fg-subtle">
+                Carousels &amp; Posts Published ({drawerItems.posts.length})
+              </h3>
+              {drawerItems.posts.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border-strong p-4 text-center text-xs text-fg-muted">
+                  No Carousels or Photo Posts published on {drawerRow?.date}.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {drawerItems.posts.map((post, idx) => {
+                    const kindLabel = getContentKindLabel(
+                      post.content_kind ?? "post"
+                    );
+                    return (
+                      <div
+                        key={post.id}
+                        className="glow-border glow-1 rounded-lg border border-border bg-surface p-3 text-xs space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded border border-info-border bg-info-soft px-1.5 py-0.5 text-[10px] font-bold text-info">
+                              {kindLabel} #{idx + 1}
+                            </span>
+                            <span className="font-semibold text-fg">
+                              {formatDateTimeShort(post.posted_at, data.timezone)}
+                            </span>
+                          </div>
+                          {post.permalink && (
+                            <div className="flex items-center gap-1.5">
+                              <a
+                                href={post.permalink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md border border-info-border bg-info-soft px-2 py-0.5 font-mono text-[10.5px] font-semibold text-info transition-colors duration-150 hover:border-info hover:text-fg"
+                              >
+                                {kindLabel} /{extractReelShortCode(post.permalink, post.id)}
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                              <CopyLinkButton url={post.permalink} />
+                            </div>
+                          )}
+                        </div>
+                        <p className="text-fg-muted">
+                          {post.caption || "(No caption)"}
+                        </p>
+                        <div className="grid grid-cols-3 gap-2 rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-[11px] tabular-nums text-fg-muted">
+                          <span>
+                            Views:{" "}
+                            <strong className="text-fg">
+                              {formatNumber(post.views)}
+                            </strong>
+                          </span>
+                          <span>
+                            Reach:{" "}
+                            <strong className="text-fg">
+                              {formatNumber(post.reach)}
+                            </strong>
+                          </span>
+                          <span>
+                            Likes:{" "}
+                            <strong className="text-fg">
+                              {formatNumber(post.likes)}
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

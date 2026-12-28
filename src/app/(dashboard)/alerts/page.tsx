@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
 import type { AlertType } from "@/lib/db/types";
@@ -391,7 +392,7 @@ export default function AlertsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `pagetracker-alerts-${statusFilter}.csv`;
+    a.download = `clubx-tracker-alerts-${statusFilter}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -403,64 +404,58 @@ export default function AlertsPage() {
 
   return (
     <div className="space-y-4">
-      {/* 1. Header Bar */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-lg font-bold tracking-tight text-fg">
-              Alerts Inbox
-            </h1>
+      {/* 1. Header Bar (unified 64px top navbar) */}
+      <PageHeaderBar
+        title="Alerts Inbox"
+        badges={
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold tabular-nums ${
+              summary.openTotal > 0
+                ? "border-danger-border bg-danger-soft text-danger glow-chip-danger"
+                : "border-success-border bg-success-soft text-success glow-chip-success"
+            }`}
+          >
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
-                summary.openTotal > 0
-                  ? "border-danger-border bg-danger-soft text-danger glow-chip-danger"
-                  : "border-success-border bg-success-soft text-success glow-chip-success"
+              className={`h-1.5 w-1.5 rounded-full ${
+                summary.openTotal > 0 ? "bg-danger" : "bg-success"
               }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  summary.openTotal > 0 ? "bg-danger" : "bg-success"
-                }`}
-              />
-              {summary.openTotal} open
-            </span>
-          </div>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            Compliance misses (15 stories + 2 reels), expiring or failed Meta tokens, and sync errors across your{" "}
-            {summary.totalPages} connected pages.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href="/settings?tab=alerts"
-            className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            Alert Rules
-          </Link>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={filteredRows.length === 0}
-            className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-          >
-            <Download className="h-3.5 w-3.5" />
-            CSV
-          </button>
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={() => load(true)}
-            className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
             />
-            Refresh
-          </button>
-        </div>
-      </div>
+            {summary.openTotal} open
+          </span>
+        }
+        subtitle={`Compliance misses, expiring or failed Meta tokens & sync errors across ${summary.totalPages} connected ${summary.totalPages === 1 ? "page" : "pages"}`}
+        actions={
+          <>
+            <Link
+              href="/settings?tab=alerts"
+              className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Alert Rules
+            </Link>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filteredRows.length === 0}
+              className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+            >
+              <Download className="h-3.5 w-3.5" />
+              CSV
+            </button>
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => load(true)}
+              className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+              />
+              Refresh
+            </button>
+          </>
+        }
+      />
 
       {/* 2. Compact 4-Card KPI Strip (Click any card to filter) */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

@@ -1,13 +1,15 @@
 "use client";
 
-import { ArrowUpRight, Check, Copy, Link2 } from "lucide-react";
+import { ArrowUpRight, Check, Copy, Film, Image as ImageIcon, Layers, Link2 } from "lucide-react";
 import { useState } from "react";
+import type { ContentKind } from "@/lib/db/types";
 import {
   extractReelShortCode,
   formatCompact,
   formatDateTimeShort,
   formatNumber,
 } from "@/lib/format";
+import { getContentKindLabel } from "@/lib/metrics/media";
 
 export interface DayReelLinkItem {
   id: string;
@@ -15,6 +17,8 @@ export interface DayReelLinkItem {
   posted_at: string;
   caption: string | null;
   views: number | null;
+  content_kind?: ContentKind;
+  media_type?: string | null;
 }
 
 interface ReelLinkPillsProps {
@@ -24,130 +28,190 @@ interface ReelLinkPillsProps {
   emptyLabel?: string;
 }
 
+function resolveKind(item: DayReelLinkItem): ContentKind {
+  if (item.content_kind) return item.content_kind;
+  if (item.media_type === "CAROUSEL_ALBUM") return "carousel";
+  if (item.permalink && /\/p\//i.test(item.permalink)) return "post";
+  return "reel";
+}
+
 function buildTooltip(
-  reel: DayReelLinkItem,
-  idx: number,
+  item: DayReelLinkItem,
+  kindIndex: number,
   timezone?: string
 ): string {
-  const parts = [`Reel #${idx + 1}`];
-  if (reel.views !== null) {
-    parts.push(`${formatNumber(reel.views)} views`);
+  const kindLabel = getContentKindLabel(resolveKind(item));
+  const parts = [`${kindLabel} #${kindIndex}`];
+  if (item.views !== null) {
+    parts.push(`${formatNumber(item.views)} views`);
   } else {
     parts.push("No view data yet");
   }
-  if (reel.posted_at) {
-    parts.push(formatDateTimeShort(reel.posted_at, timezone));
+  if (item.posted_at) {
+    parts.push(formatDateTimeShort(item.posted_at, timezone));
   }
-  if (reel.caption) {
+  if (item.caption) {
     const snippet =
-      reel.caption.length > 72 ? `${reel.caption.slice(0, 72)}…` : reel.caption;
+      item.caption.length > 72 ? `${item.caption.slice(0, 72)}…` : item.caption;
     parts.push(`"${snippet}"`);
   }
-  if (reel.permalink) {
-    parts.push(reel.permalink);
+  if (item.permalink) {
+    parts.push(item.permalink);
   }
   return parts.join(" · ");
 }
 
+function KindIcon({ kind, className }: { kind: ContentKind; className?: string }) {
+  if (kind === "carousel") return <Layers className={className} />;
+  if (kind === "post") return <ImageIcon className={className} />;
+  return <Film className={className} />;
+}
+
 /**
- * Displays live clickable short links for 1, 2, 3+ uploaded reels per page per day.
- * - `column`: Monospace pill chips on --surface-3 with purple hover.
- * - `micro`: Ultra-compact `R1↗ R2↗ R3↗` links inside dense 7-day matrix cells.
+ * Displays live clickable links for uploaded Reels, Carousels, and Posts per page per day.
+ * Always renders full human-readable content labels (Reel, Carousel, Post — never cryptic R/C/P).
  */
 export function ReelLinkPills({
   reels,
   variant = "column",
   timezone,
-  emptyLabel = "— No reel",
+  emptyLabel = "— No content",
 }: ReelLinkPillsProps) {
   if (!reels || reels.length === 0) {
     if (variant === "micro") return null;
     return <span className="text-[11px] text-fg-faint">{emptyLabel}</span>;
   }
 
+  // Count totals per kind so numbering reads cleanly: Reel 1, Reel 2, Carousel 1, Post 1
+  const totalByKind: Record<ContentKind, number> = {
+    reel: 0,
+    carousel: 0,
+    post: 0,
+  };
+  for (const item of reels) {
+    totalByKind[resolveKind(item)]++;
+  }
+
+  const seenByKind: Record<ContentKind, number> = {
+    reel: 0,
+    carousel: 0,
+    post: 0,
+  };
+  const indexed = reels.map((item) => {
+    const kind = resolveKind(item);
+    seenByKind[kind]++;
+    return {
+      item,
+      kind,
+      kindIndex: seenByKind[kind],
+      kindTotal: totalByKind[kind],
+    };
+  });
+
   if (variant === "micro") {
-    const visible = reels.slice(0, 3);
-    const extra = reels.length - visible.length;
+    const visible = indexed.slice(0, 2);
+    const extra = indexed.length - visible.length;
     return (
       <div
-        className="mt-1.5 flex items-center justify-center gap-1 whitespace-nowrap"
+        className="mt-1 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5"
         onClick={(e) => e.stopPropagation()}
       >
-        {visible.map((reel, idx) => {
-          const tip = buildTooltip(reel, idx, timezone);
-          if (!reel.permalink) {
+        {visible.map(({ item, kind, kindIndex, kindTotal }) => {
+          const tip = buildTooltip(item, kindIndex, timezone);
+          const kindLabel = getContentKindLabel(kind);
+          const microLabel =
+            kindTotal > 1 ? `${kindLabel} ${kindIndex}` : kindLabel;
+          const colorCls =
+            kind === "reel"
+              ? "text-primary-light hover:text-fg"
+              : "text-info hover:text-fg";
+
+          if (!item.permalink) {
             return (
               <span
-                key={reel.id}
+                key={item.id}
                 title={tip}
                 className="text-[9px] font-medium tabular-nums text-fg-muted"
               >
-                R{idx + 1}
+                {microLabel}
               </span>
             );
           }
           return (
             <a
-              key={reel.id}
-              href={reel.permalink}
+              key={item.id}
+              href={item.permalink}
               target="_blank"
               rel="noopener noreferrer"
               title={tip}
               onClick={(e) => e.stopPropagation()}
-              className="inline-flex items-center text-[9px] font-semibold leading-none tabular-nums text-primary-light transition-colors duration-150 hover:text-fg hover:underline"
+              className={`inline-flex items-center text-[9px] font-semibold leading-none tabular-nums transition-colors duration-150 hover:underline ${colorCls}`}
             >
-              R{idx + 1}
+              {microLabel}
               <ArrowUpRight className="h-2 w-2 shrink-0 opacity-80" />
             </a>
           );
         })}
         {extra > 0 && (
           <span className="text-[8.5px] font-semibold tabular-nums text-fg-muted">
-            +{extra}
+            +{extra} more
           </span>
         )}
       </div>
     );
   }
 
-  const isMulti = reels.length > 1;
+  const isMulti = indexed.length > 1;
 
   return (
     <div className="flex flex-wrap items-center gap-1">
-      {reels.map((reel, idx) => {
-        const code = extractReelShortCode(reel.permalink, reel.id);
-        const tip = buildTooltip(reel, idx, timezone);
-        const label = isMulti ? `R${idx + 1} /${code}` : `reel/${code}`;
+      {indexed.map(({ item, kind, kindIndex, kindTotal }) => {
+        const code = extractReelShortCode(item.permalink, item.id);
+        const tip = buildTooltip(item, kindIndex, timezone);
+        const kindLabel = getContentKindLabel(kind);
+        const prefix = kindTotal > 1 ? `${kindLabel} ${kindIndex}` : kindLabel;
+        const badgeCls =
+          kind === "reel"
+            ? "border-border-strong bg-surface-3 text-fg hover:border-primary hover:bg-primary-soft hover:text-primary-light"
+            : "border-info-border bg-info-soft text-info hover:border-info hover:text-fg";
 
-        if (!reel.permalink) {
+        if (!item.permalink) {
           return (
             <span
-              key={reel.id}
+              key={item.id}
               title={tip}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-3 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-fg-muted"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-3 px-1.5 py-0.5 text-[10.5px] font-medium text-fg-muted"
             >
               <Link2 className="h-2.5 w-2.5 shrink-0 opacity-60" />
-              {label}
+              <span>{prefix}</span>
+              <span className="font-mono text-[10px] opacity-80">/{code}</span>
             </span>
           );
         }
 
         return (
           <a
-            key={reel.id}
-            href={reel.permalink}
+            key={item.id}
+            href={item.permalink}
             target="_blank"
             rel="noopener noreferrer"
             title={tip}
-            className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border-strong bg-surface-3 px-1.5 py-0.5 text-[10.5px] font-medium text-fg transition-all duration-150 hover:border-primary hover:bg-primary-soft hover:text-primary-light"
+            className={`group inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-all duration-150 ${badgeCls}`}
           >
-            <span className="truncate font-mono tracking-tight">{label}</span>
-            {!isMulti && reel.views !== null && (
+            <KindIcon
+              kind={kind}
+              className="h-2.5 w-2.5 shrink-0 opacity-80"
+            />
+            <span className="shrink-0 font-semibold">{prefix}</span>
+            <span className="truncate font-mono text-[10px] tracking-tight opacity-85">
+              /{code}
+            </span>
+            {!isMulti && item.views !== null && (
               <span className="shrink-0 font-sans text-[10px] font-medium tabular-nums text-fg-muted group-hover:text-primary-light">
-                · {formatCompact(reel.views)}
+                · {formatCompact(item.views)}
               </span>
             )}
-            <ArrowUpRight className="h-2.5 w-2.5 shrink-0 text-fg-muted transition-colors duration-150 group-hover:text-primary" />
+            <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-75 transition-colors duration-150 group-hover:opacity-100" />
           </a>
         );
       })}
@@ -172,7 +236,7 @@ export function CopyLinkButton({ url }: { url: string }) {
     <button
       type="button"
       onClick={handleCopy}
-      title={copied ? "Copied!" : "Copy live reel link"}
+      title={copied ? "Copied!" : "Copy live link"}
       className="btn-secondary-dark inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium"
     >
       {copied ? (

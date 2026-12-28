@@ -13,6 +13,7 @@ import {
   listStories,
 } from "@/lib/db/repository";
 import { computePageCycleMetrics } from "@/lib/metrics/analytics";
+import { classifyContentKind, isTrackableFeedMedia } from "@/lib/metrics/media";
 import {
   getActiveCycleWindow,
   getCycleWindowForMonth,
@@ -69,7 +70,7 @@ export async function GET(request: Request) {
     listPagesSafe(auth.ctx),
     listDailyRecords(auth.ctx),
     listStories(auth.ctx),
-    listMedia(auth.ctx, { productType: "REELS" }),
+    listMedia(auth.ctx),
     listMediaSnapshots(auth.ctx),
     listFollowerSnapshots(auth.ctx),
     listMonthlySnapshots(auth.ctx),
@@ -145,13 +146,29 @@ export async function GET(request: Request) {
   }
 
   const reelsCountByPage = new Map<string, number>();
+  const carouselsCountByPage = new Map<string, number>();
+  const singlePostsCountByPage = new Map<string, number>();
   for (const r of allReels) {
+    if (!isTrackableFeedMedia(r)) continue;
     const t = new Date(r.posted_at).getTime();
     if (t >= startMs && t < endMs) {
-      reelsCountByPage.set(
-        r.page_id,
-        (reelsCountByPage.get(r.page_id) ?? 0) + 1
-      );
+      const kind = classifyContentKind(r);
+      if (kind === "reel") {
+        reelsCountByPage.set(
+          r.page_id,
+          (reelsCountByPage.get(r.page_id) ?? 0) + 1
+        );
+      } else if (kind === "carousel") {
+        carouselsCountByPage.set(
+          r.page_id,
+          (carouselsCountByPage.get(r.page_id) ?? 0) + 1
+        );
+      } else {
+        singlePostsCountByPage.set(
+          r.page_id,
+          (singlePostsCountByPage.get(r.page_id) ?? 0) + 1
+        );
+      }
     }
   }
 
@@ -312,7 +329,14 @@ export async function GET(request: Request) {
       accountType: page.account_type,
       status: page.status,
       reelsUploaded,
+      carouselsUploaded: carouselsCountByPage.get(page.id) ?? cm.carouselsPublishedInCycle,
+      singlePostsUploaded: singlePostsCountByPage.get(page.id) ?? cm.postsPublishedInCycle,
+      feedPostsUploaded:
+        (carouselsCountByPage.get(page.id) ?? 0) +
+        (singlePostsCountByPage.get(page.id) ?? 0),
       totalViews,
+      reelOnlyViews: cm.cycleReelOnlyViews,
+      feedPostViews: cm.cycleFeedPostViews,
       lockedMonthEndViews,
       lateViewsSinceClose,
       viewsGained,
@@ -376,12 +400,18 @@ export async function GET(request: Request) {
   let hasFollowerGain = false;
   let followersStartSum = 0;
   let reelsUploadedSum = 0;
+  let carouselsUploadedSum = 0;
+  let singlePostsUploadedSum = 0;
+  let feedPostsUploadedSum = 0;
   let storiesSharedSum = 0;
   let totalCompleteDays = 0;
   let totalCountableDays = 0;
 
   for (const r of rows) {
     reelsUploadedSum += r.reelsUploaded;
+    carouselsUploadedSum += r.carouselsUploaded;
+    singlePostsUploadedSum += r.singlePostsUploaded;
+    feedPostsUploadedSum += r.feedPostsUploaded;
     storiesSharedSum += r.storiesShared;
     totalCompleteDays += r.daysComplete;
     totalCountableDays += r.countableDays;
@@ -422,6 +452,9 @@ export async function GET(request: Request) {
     summary: {
       totalPages: rows.length,
       reelsUploaded: reelsUploadedSum,
+      carouselsUploaded: carouselsUploadedSum,
+      singlePostsUploaded: singlePostsUploadedSum,
+      feedPostsUploaded: feedPostsUploadedSum,
       totalViews: hasViews ? totalViewsSum : null,
       lockedMonthEndViews: hasLockedViews ? lockedViewsSum : null,
       viewsGained: hasGained ? viewsGainedSum : null,

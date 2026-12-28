@@ -4,7 +4,7 @@ import {
   ArrowUpDown,
   BarChart3,
   Calendar,
-  CalendarRange,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { ModalDrawer } from "@/components/ui/ModalDrawer";
 import {
   ReelLinkPills,
@@ -36,7 +37,11 @@ interface TableRecordRow extends DailyRecord {
   city_name: string;
   username: string | null;
   owner_label: string;
+  posts_count?: number;
+  carousels_count?: number;
+  single_posts_count?: number;
   reels?: DayReelLinkItem[];
+  posts?: DayReelLinkItem[];
 }
 
 interface HistoryApiResponse {
@@ -80,6 +85,14 @@ const MONTHS = [
   "December",
 ];
 
+const STATUS_FILTER_OPTIONS = [
+  { value: "", label: "All Statuses", dot: "bg-fg-subtle" },
+  { value: "complete", label: "Complete", dot: "bg-success" },
+  { value: "partial", label: "Partial", dot: "bg-warning" },
+  { value: "missed", label: "Missed", dot: "bg-danger" },
+  { value: "incomplete", label: "Incomplete", dot: "bg-incomplete" },
+] as const;
+
 const CELL_COLORS: Record<DailyStatus, string> = {
   complete:
     "border border-success-border bg-success-soft text-success hover:brightness-125 hover:border-border-strong",
@@ -105,26 +118,24 @@ export default function HistoryPage() {
   const [month, setMonth] = useState<number>(now.getMonth() + 1);
   const [selectedPageIds, setSelectedPageIds] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("");
-  const [startDate, setStartDate] = useState<string>("");
-  const [endDate, setEndDate] = useState<string>("");
-  const [below80, setBelow80] = useState<boolean>(false);
-  const [missedOnly, setMissedOnly] = useState<boolean>(false);
   const [pagePickerOpen, setPagePickerOpen] = useState(false);
-  const [pagePickerSearch, setPagePickerSearch] = useState("");
-  const [dateRangeOpen, setDateRangeOpen] = useState(false);
+  const [statusPickerOpen, setStatusPickerOpen] = useState(false);
   const [data, setData] = useState<HistoryApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
   const pickerRef = useRef<HTMLDivElement>(null);
-  const dateRef = useRef<HTMLDivElement>(null);
+  const statusPickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
       if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
         setPagePickerOpen(false);
       }
-      if (dateRef.current && !dateRef.current.contains(e.target as Node)) {
-        setDateRangeOpen(false);
+      if (
+        statusPickerRef.current &&
+        !statusPickerRef.current.contains(e.target as Node)
+      ) {
+        setStatusPickerOpen(false);
       }
     };
     document.addEventListener("mousedown", onOutside);
@@ -143,8 +154,6 @@ export default function HistoryPage() {
     }
     setMonth(nextMonth);
     setYear(nextYear);
-    setStartDate("");
-    setEndDate("");
   };
 
   // Sorting states
@@ -176,6 +185,16 @@ export default function HistoryPage() {
       reach: number | null;
       likes: number | null;
     }>;
+    posts: Array<{
+      id: string;
+      posted_at: string;
+      permalink: string | null;
+      caption: string | null;
+      content_kind?: "reel" | "carousel" | "post";
+      views: number | null;
+      reach: number | null;
+      likes: number | null;
+    }>;
   } | null>(null);
 
   const load = useCallback(async () => {
@@ -187,26 +206,13 @@ export default function HistoryPage() {
       });
       if (selectedPageIds.length > 0) qs.set("pageIds", selectedPageIds.join(","));
       if (statusFilter) qs.set("status", statusFilter);
-      if (startDate) qs.set("startDate", startDate);
-      if (endDate) qs.set("endDate", endDate);
-      if (below80) qs.set("below80", "true");
-      if (missedOnly) qs.set("missedOnly", "true");
 
       const res = await fetch(`/api/history?${qs.toString()}`);
       setData(await res.json());
     } finally {
       setLoading(false);
     }
-  }, [
-    year,
-    month,
-    selectedPageIds,
-    statusFilter,
-    startDate,
-    endDate,
-    below80,
-    missedOnly,
-  ]);
+  }, [year, month, selectedPageIds, statusFilter]);
 
   useEffect(() => {
     load();
@@ -223,10 +229,8 @@ export default function HistoryPage() {
   const resetFilters = () => {
     setSelectedPageIds([]);
     setStatusFilter("");
-    setStartDate("");
-    setEndDate("");
-    setBelow80(false);
-    setMissedOnly(false);
+    setPagePickerOpen(false);
+    setStatusPickerOpen(false);
   };
 
   const openDayDrawer = async (
@@ -241,7 +245,11 @@ export default function HistoryPage() {
       `/api/daily-tracker?date=${encodeURIComponent(date)}&detailPageId=${encodeURIComponent(pageId)}`
     );
     const d = await res.json();
-    setDayDetail({ stories: d.stories || [], reels: d.reels || [] });
+    setDayDetail({
+      stories: d.stories || [],
+      reels: d.reels || [],
+      posts: d.posts || [],
+    });
   };
 
   // Lookup map (pageId:date) -> DailyRecord for Calendar view
@@ -304,313 +312,299 @@ export default function HistoryPage() {
   if (loading && !data) return <PageSkeleton />;
   if (!data) return null;
 
-  const hasActiveFilters =
-    selectedPageIds.length > 0 ||
-    Boolean(statusFilter) ||
-    Boolean(startDate) ||
-    Boolean(endDate) ||
-    below80 ||
-    missedOnly;
+  const hasActiveFilters = selectedPageIds.length > 0 || Boolean(statusFilter);
 
   const years = [now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1];
 
   return (
     <div className="space-y-4">
-      {/* Header & View Switcher */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="font-display text-lg font-bold tracking-tight text-fg">
-            History
-          </h1>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            Permanent locked day-by-day record &middot; Cycle{" "}
-            <strong className="font-medium text-fg">
-              {data.cycle.label}
-            </strong>{" "}
-            ({data.cycle.startDateKey} to {data.cycle.endDateKey})
-          </p>
-        </div>
+      {/* Header (unified 64px top navbar) */}
+      <PageHeaderBar
+        title="History"
+        badges={
+          <span className="glow-border glow-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-fg-muted">
+            {data.cycle.label}
+          </span>
+        }
+        subtitle={`Permanent locked day-by-day record · ${data.cycle.startDateKey} to ${data.cycle.endDateKey}`}
+      />
 
-        <div className="seg-group inline-flex text-xs">
-          {(
-            [
-              { id: "calendar", label: "Monthly Calendar", icon: Calendar },
-              { id: "table", label: "Daily Table", icon: Table2 },
-              { id: "summary", label: "Monthly Summary", icon: BarChart3 },
-            ] as const
-          ).map((t) => {
-            const Icon = t.icon;
-            return (
+      {/* Balanced 3-Zone Bar: Month/Year (Left) | View Tabs (Center) | Page & Status Filters (Right) */}
+      <div className="card-panel z-20 space-y-2.5 px-3.5 py-2.5">
+        <div className="grid grid-cols-1 items-center gap-3 lg:grid-cols-[1fr_auto_1fr]">
+          {/* LEFT: Sleek Month / Year Stepper */}
+          <div className="flex items-center justify-start">
+            <div className="inline-flex h-9 items-center rounded-lg border border-border-strong bg-surface-2 p-0.5 text-xs">
               <button
-                key={t.id}
                 type="button"
-                onClick={() => setView(t.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 ${
-                  view === t.id ? "seg-item-active" : "seg-item"
-                }`}
+                onClick={() => shiftMonth(-1)}
+                aria-label="Previous month"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
               >
-                <Icon className="h-3.5 w-3.5" />
-                {t.label}
+                <ChevronLeft className="h-3.5 w-3.5" />
               </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Clean Unified Filter Toolbar */}
-      <div className="card-panel px-3.5 py-2.5 space-y-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          {/* 1. Unified Month/Year Stepper Pill */}
-          <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-surface-2 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => shiftMonth(-1)}
-              aria-label="Previous month"
-              className="btn-secondary-dark rounded-md p-1"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </button>
-            <select
-              value={month}
-              aria-label="Month"
-              onChange={(e) => {
-                setMonth(Number(e.target.value));
-                setStartDate("");
-                setEndDate("");
-              }}
-              className="cursor-pointer bg-transparent pl-1.5 pr-0.5 py-1 text-xs font-semibold text-fg focus:outline-none"
-            >
-              {MONTHS.map((m, idx) => (
-                <option key={m} value={idx + 1}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            <select
-              value={year}
-              aria-label="Year"
-              onChange={(e) => {
-                setYear(Number(e.target.value));
-                setStartDate("");
-                setEndDate("");
-              }}
-              className="cursor-pointer bg-transparent pl-0.5 pr-1.5 py-1 text-xs font-semibold tabular-nums text-fg focus:outline-none"
-            >
-              {years.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => shiftMonth(1)}
-              aria-label="Next month"
-              className="btn-secondary-dark rounded-md p-1"
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
+              <div className="flex items-center gap-0.5 px-1">
+                <select
+                  value={month}
+                  aria-label="Month"
+                  onChange={(e) => setMonth(Number(e.target.value))}
+                  className="cursor-pointer rounded-md bg-transparent px-2 py-1 text-xs font-semibold text-fg transition-colors hover:bg-surface-3 focus:outline-none"
+                >
+                  {MONTHS.map((m, idx) => (
+                    <option key={m} value={idx + 1}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <span aria-hidden="true" className="h-3.5 w-px bg-border" />
+                <select
+                  value={year}
+                  aria-label="Year"
+                  onChange={(e) => setYear(Number(e.target.value))}
+                  className="cursor-pointer rounded-md bg-transparent px-2 py-1 text-xs font-semibold tabular-nums text-fg transition-colors hover:bg-surface-3 focus:outline-none"
+                >
+                  {years.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={() => shiftMonth(1)}
+                aria-label="Next month"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
-          <span className="hidden sm:inline-block h-4 w-px bg-border" />
+          {/* CENTER: Monthly Calendar | Daily Table | Monthly Summary */}
+          <div className="flex items-center justify-start lg:justify-center">
+            <div className="seg-group inline-flex h-9 items-center gap-0.5 rounded-lg p-1 text-xs">
+              {(
+                [
+                  { id: "calendar", label: "Monthly Calendar", icon: Calendar },
+                  { id: "table", label: "Daily Table", icon: Table2 },
+                  { id: "summary", label: "Monthly Summary", icon: BarChart3 },
+                ] as const
+              ).map((t) => {
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setView(t.id)}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-md px-3 font-semibold transition-all duration-150 whitespace-nowrap ${
+                      view === t.id ? "seg-item-active" : "seg-item"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-          {/* 2. Searchable Multi-Page Picker (scales cleanly to 50+ pages) */}
-          <div className="relative" ref={pickerRef}>
-            <button
-              type="button"
-              onClick={() => setPagePickerOpen((o) => !o)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
-                selectedPageIds.length > 0
-                  ? "chip-filter-active"
-                  : "chip-filter"
-              }`}
-            >
-              <Filter className="h-3.5 w-3.5 opacity-75" />
-              {selectedPageIds.length > 0
-                ? `Pages (${selectedPageIds.length})`
-                : `All Pages (${data.pages.length})`}
-              <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-            </button>
+          {/* RIGHT: Matching Vertical Pages Filter + Custom Status Dropdown + Reset */}
+          <div className="flex flex-wrap items-center justify-start gap-2 lg:justify-end">
+            <div className="relative shrink-0" ref={pickerRef}>
+              <button
+                type="button"
+                aria-expanded={pagePickerOpen}
+                aria-haspopup="listbox"
+                onClick={() => {
+                  setPagePickerOpen((o) => !o);
+                  setStatusPickerOpen(false);
+                }}
+                className={`inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-all duration-150 ${
+                  selectedPageIds.length > 0
+                    ? "chip-filter-active"
+                    : "btn-secondary-dark text-fg"
+                }`}
+              >
+                <Filter className="h-3.5 w-3.5 opacity-80" />
+                <span>
+                  {selectedPageIds.length > 0
+                    ? `Pages (${selectedPageIds.length})`
+                    : `All Pages (${data.pages.length})`}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 opacity-60 transition-transform duration-150 ${
+                    pagePickerOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
 
-            {pagePickerOpen && (
-              <div className="popover-surface absolute left-0 z-30 mt-1.5 w-64 rounded-lg">
-                <div className="border-b border-border p-2">
-                  <input
-                    type="text"
-                    value={pagePickerSearch}
-                    onChange={(e) => setPagePickerSearch(e.target.value)}
-                    placeholder="Find city page..."
-                    className="input-dark w-full rounded-md px-2.5 py-1 text-xs"
-                  />
-                  <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedPageIds(
-                          data.pages
-                            .filter((p) =>
-                              `${p.city_name} ${p.username ?? ""}`
-                                .toLowerCase()
-                                .includes(pagePickerSearch.trim().toLowerCase())
-                            )
-                            .map((p) => p.id)
-                        )
-                      }
-                      className="font-medium text-primary-light transition-colors duration-150 hover:underline"
-                    >
-                      Select all
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedPageIds([])}
-                      className="btn-secondary-dark rounded px-1.5 py-0.5 text-[11px]"
-                    >
-                      Clear
-                    </button>
+              {pagePickerOpen && (
+                <div
+                  role="listbox"
+                  aria-label="Filter pages"
+                  className="popover-surface absolute right-0 top-full z-40 mt-2 w-72 overflow-hidden rounded-xl"
+                >
+                  <div className="flex items-center justify-between border-b border-border px-3 py-2 text-[11px]">
+                    <span className="font-semibold uppercase tracking-wider text-fg-subtle">
+                      All Pages ({data.pages.length})
+                    </span>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedPageIds(data.pages.map((p) => p.id))
+                        }
+                        className="font-semibold text-primary-light hover:underline"
+                      >
+                        Select all
+                      </button>
+                      {selectedPageIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPageIds([])}
+                          className="text-fg-muted hover:text-fg"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="max-h-72 flex flex-col gap-0.5 overflow-y-auto p-1.5">
+                    {data.pages.length === 0 ? (
+                      <div className="px-3 py-4 text-center text-xs text-fg-muted">
+                        No pages available.
+                      </div>
+                    ) : (
+                      data.pages.map((p) => {
+                        const checked = selectedPageIds.includes(p.id);
+                        return (
+                          <label
+                            key={p.id}
+                            className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs transition-colors duration-150 ${
+                              checked
+                                ? "bg-primary-soft text-fg"
+                                : "text-fg-muted hover:bg-surface-3 hover:text-fg"
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => togglePageSelection(p.id)}
+                                className="h-3.5 w-3.5 shrink-0 rounded border-border-strong bg-surface accent-primary"
+                              />
+                              <span className="min-w-0">
+                                <span className="block truncate font-semibold text-fg">
+                                  {p.city_name}
+                                </span>
+                                {p.username && (
+                                  <span className="block truncate text-[10.5px] text-fg-subtle">
+                                    @{p.username}
+                                  </span>
+                                )}
+                              </span>
+                            </span>
+                            <span className="max-w-[96px] shrink-0 truncate text-[10.5px] font-medium text-fg-subtle">
+                              {p.owner_label}
+                            </span>
+                          </label>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
-                <div className="max-h-56 overflow-y-auto p-1.5 space-y-0.5">
-                  {data.pages
-                    .filter((p) =>
-                      `${p.city_name} ${p.username ?? ""}`
-                        .toLowerCase()
-                        .includes(pagePickerSearch.trim().toLowerCase())
-                    )
-                    .map((p) => {
-                      const checked = selectedPageIds.includes(p.id);
+              )}
+            </div>
+
+            {/* Custom Matching Status Dropdown */}
+            <div className="relative shrink-0" ref={statusPickerRef}>
+              {(() => {
+                const activeOpt =
+                  STATUS_FILTER_OPTIONS.find((o) => o.value === statusFilter) ??
+                  STATUS_FILTER_OPTIONS[0];
+                return (
+                  <button
+                    type="button"
+                    aria-expanded={statusPickerOpen}
+                    aria-haspopup="listbox"
+                    onClick={() => {
+                      setStatusPickerOpen((o) => !o);
+                      setPagePickerOpen(false);
+                    }}
+                    className={`inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-all duration-150 ${
+                      statusFilter
+                        ? "chip-filter-active"
+                        : "btn-secondary-dark text-fg"
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        statusFilter ? "bg-current" : activeOpt.dot
+                      }`}
+                    />
+                    <span>{activeOpt.label}</span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 opacity-60 transition-transform duration-150 ${
+                        statusPickerOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+                );
+              })()}
+
+              {statusPickerOpen && (
+                <div
+                  role="listbox"
+                  aria-label="Filter by status"
+                  className="popover-surface absolute right-0 top-full z-40 mt-2 w-44 overflow-hidden rounded-xl p-1.5"
+                >
+                  <div className="flex flex-col gap-0.5">
+                    {STATUS_FILTER_OPTIONS.map((opt) => {
+                      const selected = statusFilter === opt.value;
                       return (
-                        <label
-                          key={p.id}
-                          className={`flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs transition-colors duration-150 ${
-                            checked
-                              ? "bg-primary-soft text-fg"
+                        <button
+                          key={opt.value || "all"}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          onClick={() => {
+                            setStatusFilter(opt.value);
+                            setStatusPickerOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors duration-150 ${
+                            selected
+                              ? "bg-primary-soft font-semibold text-fg"
                               : "text-fg-muted hover:bg-surface-3 hover:text-fg"
                           }`}
                         >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => togglePageSelection(p.id)}
-                              className="h-3.5 w-3.5 rounded border-border-strong bg-surface accent-primary"
+                          <span className="flex items-center gap-2">
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${opt.dot}`}
                             />
-                            <span className="truncate font-medium">
-                              {p.city_name}
-                            </span>
+                            <span>{opt.label}</span>
                           </span>
-                          <span className="truncate text-[10.5px] text-fg-subtle max-w-[90px]">
-                            {p.username ? `@${p.username}` : ""}
-                          </span>
-                        </label>
+                          {selected && (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-primary-light" />
+                          )}
+                        </button>
                       );
                     })}
+                  </div>
                 </div>
-              </div>
+              )}
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="btn-secondary-dark inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+              >
+                <X className="h-3.5 w-3.5" /> Reset
+              </button>
             )}
           </div>
-
-          {/* 3. Status Filter */}
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className={`input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium ${
-              statusFilter ? "ring-1 ring-primary" : ""
-            }`}
-          >
-            <option value="">All Statuses</option>
-            <option value="complete">Complete</option>
-            <option value="partial">Partial</option>
-            <option value="missed">Missed</option>
-            <option value="incomplete">Incomplete</option>
-          </select>
-
-          {/* 4. Clean Toggle Pills (Below 80% & Missed Only) */}
-          <button
-            type="button"
-            onClick={() => setBelow80((v) => !v)}
-            className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
-              below80 ? "chip-filter-active" : "chip-filter"
-            }`}
-          >
-            Below 80%
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setMissedOnly((v) => !v)}
-            className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
-              missedOnly ? "chip-filter-active" : "chip-filter"
-            }`}
-          >
-            Missed Only
-          </button>
-
-          {/* 5. Collapsible Date Range Popover */}
-          <div className="relative" ref={dateRef}>
-            <button
-              type="button"
-              onClick={() => setDateRangeOpen((o) => !o)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
-                startDate || endDate ? "chip-filter-active" : "chip-filter"
-              }`}
-            >
-              <CalendarRange className="h-3.5 w-3.5 opacity-75" />
-              {startDate || endDate
-                ? `${startDate || "Start"} → ${endDate || "End"}`
-                : "Date Range"}
-              <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-            </button>
-
-            {dateRangeOpen && (
-              <div className="popover-surface absolute right-0 z-30 mt-1.5 w-72 rounded-lg p-3 space-y-2.5">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-fg">
-                  <span>Custom Date Range</span>
-                  {(startDate || endDate) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStartDate("");
-                        setEndDate("");
-                      }}
-                      className="btn-secondary-dark rounded px-1.5 py-0.5 text-[11px]"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="space-y-1 text-[10.5px] font-medium text-fg-muted">
-                    <span>From</span>
-                    <input
-                      type="date"
-                      value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
-                      className="input-dark w-full rounded-md px-2 py-1 text-xs"
-                    />
-                  </label>
-                  <label className="space-y-1 text-[10.5px] font-medium text-fg-muted">
-                    <span>To</span>
-                    <input
-                      type="date"
-                      value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
-                      className="input-dark w-full rounded-md px-2 py-1 text-xs"
-                    />
-                  </label>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="btn-secondary-dark ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold"
-            >
-              <X className="h-3.5 w-3.5" /> Reset
-            </button>
-          )}
         </div>
 
         {/* Active selected-pages tag strip (only shown when specific pages are isolated) */}
@@ -789,7 +783,7 @@ export default function HistoryPage() {
                         </button>
                       </th>
                     ))}
-                    <th className="px-4 py-3">Reel Links (Live)</th>
+                    <th className="px-4 py-3">Content Links (Live)</th>
                     <th className="px-4 py-3 text-right">Details</th>
                   </tr>
                 </thead>
@@ -821,9 +815,10 @@ export default function HistoryPage() {
                       </td>
                       <td className="px-4 py-3 max-w-[260px]">
                         <ReelLinkPills
-                          reels={r.reels ?? []}
+                          reels={[...(r.reels ?? []), ...(r.posts ?? [])]}
                           variant="column"
                           timezone={data.timezone}
+                          emptyLabel="— No Reels or Posts"
                         />
                       </td>
                       <td className="px-4 py-3 text-right">
@@ -1003,6 +998,59 @@ export default function HistoryPage() {
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+                Carousels &amp; Posts ({dayDetail.posts.length})
+              </h3>
+              {dayDetail.posts.length === 0 ? (
+                <p className="text-xs text-fg-muted">
+                  No Carousels or Posts published on this date.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {dayDetail.posts.map((p) => {
+                    const label =
+                      p.content_kind === "carousel" ? "Carousel" : "Post";
+                    return (
+                      <div
+                        key={p.id}
+                        className="glow-border glow-1 rounded-lg border border-border bg-surface p-3.5 text-xs space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded border border-info-border bg-info-soft px-1.5 py-0.5 text-[10px] font-bold text-info">
+                              {label}
+                            </span>
+                            <span className="font-medium text-fg">
+                              {formatDateTimeShort(p.posted_at, data.timezone)}
+                            </span>
+                          </div>
+                          {p.permalink && (
+                            <a
+                              href={p.permalink}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-info transition-colors duration-150 hover:underline"
+                            >
+                              Open <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                        <p className="text-fg-muted">
+                          {p.caption || "(No caption)"}
+                        </p>
+                        <div className="flex gap-4 text-[11px] text-fg-subtle tabular-nums">
+                          <span>Views: {formatNumber(p.views)}</span>
+                          <span>Reach: {formatNumber(p.reach)}</span>
+                          <span>Likes: {formatNumber(p.likes)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

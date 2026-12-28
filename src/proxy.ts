@@ -3,8 +3,10 @@ import { DEMO_SESSION_COOKIE, getNeonAuth } from "@/lib/auth/server";
 
 const PUBLIC_PREFIXES = [
   "/login",
+  "/board",
   "/auth",
   "/api/auth",
+  "/api/public",
   "/api/cron",
   "/api/health",
   "/api/instagram/oauth/callback",
@@ -23,7 +25,16 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // When Neon Auth is configured, delegate directly to Managed Neon Auth middleware
+  // Allow DB-backed signed Super Admin session cookies to pass through for full
+  // HMAC signature + live `profiles` allowlist verification in server components & APIs.
+  const hasDbSessionCookie = Boolean(
+    request.cookies.get(DEMO_SESSION_COOKIE)?.value
+  );
+  if (hasDbSessionCookie) {
+    return NextResponse.next();
+  }
+
+  // When Neon Auth is configured, delegate to Managed Neon Auth middleware
   const neonAuth = getNeonAuth();
   if (neonAuth) {
     const mw = neonAuth.middleware({
@@ -33,31 +44,13 @@ export async function proxy(request: NextRequest) {
     return mw(request);
   }
 
-  // Fail closed in production if Managed Neon Auth is not configured
-  if (process.env.NODE_ENV === "production") {
-    if (pathname.startsWith("/api/")) {
-      return NextResponse.json(
-        { error: "Authentication service is not configured." },
-        { status: 503 }
-      );
-    }
-    const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("redirectTo", pathname);
-    return NextResponse.redirect(loginUrl);
+  // No session cookie present -> reject APIs with 401 and redirect pages to /login
+  if (pathname.startsWith("/api/")) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-
-  // Signed local Super Admin cookie check in local development when Neon Auth is not configured
-  // (full HMAC verification & Super Admin allowlist check happen in server components & APIs)
-  const hasCookie = Boolean(request.cookies.get(DEMO_SESSION_COOKIE)?.value);
-  if (!hasCookie) {
-    if (pathname.startsWith("/api/")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-    const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("redirectTo", pathname);
-    return NextResponse.redirect(loginUrl);
-  }
-  return NextResponse.next();
+  const loginUrl = new URL("/login", request.url);
+  loginUrl.searchParams.set("redirectTo", pathname);
+  return NextResponse.redirect(loginUrl);
 }
 
 export const config = {

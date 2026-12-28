@@ -25,15 +25,18 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { CopyLinkButton } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
+import type { ContentKind } from "@/lib/db/types";
 import {
   extractReelShortCode,
   formatCompact,
   formatDateShort,
   formatNumber,
 } from "@/lib/format";
+import { getContentKindLabel } from "@/lib/metrics/media";
 
 interface MonthlyReelRow {
   id: string;
@@ -41,6 +44,9 @@ interface MonthlyReelRow {
   city_name: string;
   username: string | null;
   owner_label: string;
+  media_product_type?: string;
+  media_type?: string | null;
+  content_kind?: ContentKind;
   posted_at: string;
   posted_date?: string;
   posted_year?: number;
@@ -144,6 +150,9 @@ export default function ReelAnalyticsPage() {
     String(now.getMonth() + 1)
   );
   const [explorerQuery, setExplorerQuery] = useState("");
+  const [contentTypeFilter, setContentTypeFilter] = useState<
+    "all" | ContentKind
+  >("all");
   const [sortKey, setSortKey] = useState<SortKey>("views");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [pageSize, setPageSize] = useState(50);
@@ -212,6 +221,7 @@ export default function ReelAnalyticsPage() {
     explorerYear,
     explorerMonth,
     explorerQuery,
+    contentTypeFilter,
     sortKey,
     sortDir,
     pageSize,
@@ -301,18 +311,34 @@ export default function ReelAnalyticsPage() {
     };
   }, [data]);
 
-  // Filtered & sorted explorer reels
+  // Format counts + filtered & sorted explorer content (Reels, Carousels & Posts)
+  const explorerTypeCounts = useMemo(() => {
+    const base = explorerData?.reels ?? [];
+    const counts = { all: base.length, reel: 0, carousel: 0, post: 0 };
+    for (const r of base) {
+      counts[r.content_kind ?? "reel"]++;
+    }
+    return counts;
+  }, [explorerData]);
+
   const explorerReels = useMemo(() => {
     const list = explorerData?.reels ?? [];
+    const byType =
+      contentTypeFilter === "all"
+        ? list
+        : list.filter((r) => (r.content_kind ?? "reel") === contentTypeFilter);
     const q = explorerQuery.trim().toLowerCase();
     const filtered = !q
-      ? list
-      : list.filter(
+      ? byType
+      : byType.filter(
           (r) =>
             (r.caption || "").toLowerCase().includes(q) ||
             r.city_name.toLowerCase().includes(q) ||
             (r.username || "").toLowerCase().includes(q) ||
-            (r.permalink || "").toLowerCase().includes(q)
+            (r.permalink || "").toLowerCase().includes(q) ||
+            getContentKindLabel(r.content_kind ?? "reel")
+              .toLowerCase()
+              .includes(q)
         );
     const mul = sortDir === "desc" ? -1 : 1;
     return [...filtered].sort((a, b) => {
@@ -332,7 +358,7 @@ export default function ReelAnalyticsPage() {
       if (vb === null) return -1;
       return (va - vb) * mul;
     });
-  }, [explorerData, explorerQuery, sortKey, sortDir]);
+  }, [explorerData, contentTypeFilter, explorerQuery, sortKey, sortDir]);
 
   // Inline KPI summary for the Explorer's active page + month/history filter
   const explorerStats = useMemo(() => {
@@ -370,10 +396,11 @@ export default function ReelAnalyticsPage() {
     const headers = [
       "Month",
       "Posted Date",
+      "Content Type",
       "Page",
       "Username",
       "Caption",
-      "Live Reel Link",
+      "Live Content Link",
       "Views",
       "Reach",
       "Likes",
@@ -382,6 +409,7 @@ export default function ReelAnalyticsPage() {
     const lines = explorerReels.map((r) => [
       r.month_label || "",
       r.posted_date || r.posted_at.slice(0, 10),
+      getContentKindLabel(r.content_kind ?? "reel"),
       r.city_name,
       r.username ? `@${r.username}` : "",
       r.caption || "",
@@ -400,7 +428,7 @@ export default function ReelAnalyticsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `pagetracker-reels-${pageTag}-${scopeTag}.csv`;
+    a.download = `clubx-tracker-content-${pageTag}-${scopeTag}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -477,6 +505,7 @@ export default function ReelAnalyticsPage() {
     explorerMode === "history" ||
     explorerMonth !== String(month) ||
     explorerYear !== String(year) ||
+    contentTypeFilter !== "all" ||
     explorerQuery.trim() !== "";
 
   const resetExplorer = () => {
@@ -484,6 +513,7 @@ export default function ReelAnalyticsPage() {
     setExplorerMode("monthly");
     setExplorerYear(String(year));
     setExplorerMonth(String(month));
+    setContentTypeFilter("all");
     setExplorerQuery("");
     setSortKey("views");
     setSortDir("desc");
@@ -497,25 +527,16 @@ export default function ReelAnalyticsPage() {
 
   return (
     <div className="space-y-5">
-      {/* 1. Header + Top Monthly Switcher */}
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-lg font-bold tracking-tight text-fg">
-              Reel Analytics
-            </h1>
-            <span className="glow-border glow-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-fg-muted">
-              {data.cycle.label}
-            </span>
-          </div>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            Monthly reel performance across all {data.pages.length} pages (
-            {data.cycle.startDateKey} to {data.cycle.endDateKey}) &middot;
-            &ldquo;&mdash;&rdquo; means no API view data yet
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+      {/* 1. Header + Top Monthly Switcher (unified 64px top navbar) */}
+      <PageHeaderBar
+        title="Reel Analytics"
+        badges={
+          <span className="glow-border glow-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-fg-muted">
+            {data.cycle.label}
+          </span>
+        }
+        subtitle={`Monthly performance across ${data.pages.length} ${data.pages.length === 1 ? "page" : "pages"} (${data.cycle.startDateKey} to ${data.cycle.endDateKey}) · "—" means no API view data yet`}
+        actions={
           <div className="glow-border glow-1 inline-flex items-center gap-0.5 rounded-lg border border-border bg-surface-2 p-0.5 text-xs">
             <button
               type="button"
@@ -566,8 +587,8 @@ export default function ReelAnalyticsPage() {
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           </div>
-        </div>
-      </div>
+        }
+      />
 
       {/* 2. 4 Plain-English Monthly Fleet KPI Cards */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -763,14 +784,14 @@ export default function ReelAnalyticsPage() {
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
             <h2 className="font-display text-sm font-bold text-fg">
               {selectedPageObj
-                ? `${selectedPageObj.city_name} — Reel Links & History`
-                : "All Pages — Reel Links & History"}
+                ? `${selectedPageObj.city_name} — Reels, Carousels & Posts`
+                : "All Pages — Reels, Carousels & Posts"}
             </h2>
             <span className="text-xs tabular-nums text-fg-muted">
               <strong className="font-semibold text-fg">
                 {formatNumber(explorerStats.reels)}
               </strong>{" "}
-              reels &middot;{" "}
+              items &middot;{" "}
               <strong className="font-semibold text-primary-light">
                 {formatCompact(explorerStats.views)}
               </strong>{" "}
@@ -778,7 +799,7 @@ export default function ReelAnalyticsPage() {
               {explorerStats.avg !== null && (
                 <>
                   {" "}
-                  &middot; {formatCompact(explorerStats.avg)}/reel
+                  &middot; {formatCompact(explorerStats.avg)}/item
                 </>
               )}
             </span>
@@ -856,6 +877,33 @@ export default function ReelAnalyticsPage() {
               </option>
             ))}
           </select>
+
+          <div className="seg-group inline-flex items-center rounded-lg p-0.5 text-[11px]">
+            {(
+              [
+                { id: "all", label: `All (${explorerTypeCounts.all})` },
+                { id: "reel", label: `Reels (${explorerTypeCounts.reel})` },
+                {
+                  id: "carousel",
+                  label: `Carousels (${explorerTypeCounts.carousel})`,
+                },
+                { id: "post", label: `Posts (${explorerTypeCounts.post})` },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setContentTypeFilter(opt.id)}
+                className={`rounded-md px-2 py-1 font-medium tabular-nums transition-colors duration-150 ${
+                  contentTypeFilter === opt.id
+                    ? "seg-item-active"
+                    : "seg-item"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
 
           <div className="relative flex-1 min-w-[180px]">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
@@ -1040,9 +1088,10 @@ export default function ReelAnalyticsPage() {
                         <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">Type</th>
                     <th className="px-3 py-2.5">Caption</th>
                     <th className="px-3 py-2.5 whitespace-nowrap">
-                      Live Reel Link
+                      Live Content Link
                     </th>
                     {(
                       [
@@ -1089,6 +1138,23 @@ export default function ReelAnalyticsPage() {
                       <td className="px-4 py-2.5 whitespace-nowrap tabular-nums text-fg-muted">
                         {formatDateShort(r.posted_at)}
                       </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        {(() => {
+                          const kind = r.content_kind ?? "reel";
+                          const label = getContentKindLabel(kind);
+                          const badgeCls =
+                            kind === "reel"
+                              ? "border-primary-border bg-primary-soft text-primary-light"
+                              : "border-info-border bg-info-soft text-info";
+                          return (
+                            <span
+                              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10.5px] font-semibold ${badgeCls}`}
+                            >
+                              {label}
+                            </span>
+                          );
+                        })()}
+                      </td>
                       <td className="max-w-xs px-3 py-2.5 truncate text-fg">
                         {r.caption || "(No caption)"}
                       </td>
@@ -1099,9 +1165,18 @@ export default function ReelAnalyticsPage() {
                               href={r.permalink}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 font-mono text-[10.5px] font-semibold text-primary-light transition-colors duration-150 hover:bg-primary hover:text-on-accent"
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors duration-150 ${
+                                (r.content_kind ?? "reel") === "reel"
+                                  ? "border-primary-border bg-primary-soft text-primary-light hover:bg-primary hover:text-on-accent"
+                                  : "border-info-border bg-info-soft text-info hover:border-info hover:text-fg"
+                              }`}
                             >
-                              reel/{extractReelShortCode(r.permalink, r.id)}
+                              <span>
+                                {getContentKindLabel(r.content_kind ?? "reel")}
+                              </span>
+                              <span className="font-mono text-[10px]">
+                                /{extractReelShortCode(r.permalink, r.id)}
+                              </span>
                               <ExternalLink className="h-2.5 w-2.5" />
                             </a>
                             <CopyLinkButton url={r.permalink} />

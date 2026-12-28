@@ -16,8 +16,10 @@ import {
   buildLatestSnapshotMap,
   computeMonthlyReelViews,
   computePageCycleMetrics,
+  getPostsForPageDate,
   getReelsForPageDate,
 } from "@/lib/metrics/analytics";
+import { classifyContentKind, isTrackableFeedMedia } from "@/lib/metrics/media";
 import {
   addDaysToDateKey,
   getActiveCycleWindow,
@@ -48,7 +50,7 @@ export async function GET(request: Request) {
   const detailPageId = url.searchParams.get("detailPageId");
   if (detailPageId) {
     const { start, end } = getDayWindowUtc(dateKey, config.timezone);
-    const [stories, reels] = await Promise.all([
+    const [stories, allDayMedia] = await Promise.all([
       listStories(auth.ctx, {
         pageId: detailPageId,
         sinceIso: start.toISOString(),
@@ -56,18 +58,32 @@ export async function GET(request: Request) {
       }),
       listMedia(auth.ctx, {
         pageId: detailPageId,
-        productType: "REELS",
         sinceIso: start.toISOString(),
         untilIso: end.toISOString(),
       }),
     ]);
+    const trackable = allDayMedia.filter(isTrackableFeedMedia);
     const snaps =
-      reels.length > 0
+      trackable.length > 0
         ? await listMediaSnapshots(auth.ctx, {
-            mediaIds: reels.map((r) => r.id),
+            mediaIds: trackable.map((r) => r.id),
           })
         : [];
     const latest = buildLatestSnapshotMap(snaps);
+
+    const enrichItem = (r: (typeof trackable)[number]) => ({
+      ...r,
+      content_kind: classifyContentKind(r),
+      views: latest.get(r.id)?.views ?? null,
+      reach: latest.get(r.id)?.reach ?? null,
+      likes: latest.get(r.id)?.likes ?? null,
+      comments: latest.get(r.id)?.comments ?? null,
+      shares: latest.get(r.id)?.shares ?? null,
+      saved: latest.get(r.id)?.saved ?? null,
+    });
+    const enrichedMedia = trackable.map(enrichItem);
+    const reels = enrichedMedia.filter((m) => m.content_kind === "reel");
+    const posts = enrichedMedia.filter((m) => m.content_kind !== "reel");
 
     return NextResponse.json({
       dateKey,
@@ -76,15 +92,8 @@ export async function GET(request: Request) {
         (a, b) =>
           new Date(a.posted_at).getTime() - new Date(b.posted_at).getTime()
       ),
-      reels: reels.map((r) => ({
-        ...r,
-        views: latest.get(r.id)?.views ?? null,
-        reach: latest.get(r.id)?.reach ?? null,
-        likes: latest.get(r.id)?.likes ?? null,
-        comments: latest.get(r.id)?.comments ?? null,
-        shares: latest.get(r.id)?.shares ?? null,
-        saved: latest.get(r.id)?.saved ?? null,
-      })),
+      reels,
+      posts,
     });
   }
 
@@ -107,7 +116,7 @@ export async function GET(request: Request) {
       startDate: fetchStartKey,
       endDate: fetchEndKey,
     }),
-    listMedia(auth.ctx, { productType: "REELS" }),
+    listMedia(auth.ctx),
     listMediaSnapshots(auth.ctx),
   ]);
 
@@ -163,6 +172,7 @@ export async function GET(request: Request) {
           graceHours: config.day_grace_hours,
           defaultStoryMin: config.default_story_min,
           defaultReelMin: config.default_reel_min,
+          defaultPostMin: config.default_post_min,
           isLiveToday: isToday && !cutoffPassed,
         });
         storiesCount = computed.storiesCount;
@@ -178,6 +188,7 @@ export async function GET(request: Request) {
         page,
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
+        defaultPostMin: config.default_post_min,
         dailyRecords: allDailyRecords,
         reels: allReels,
         snapshots: allSnapshots,
@@ -200,6 +211,14 @@ export async function GET(request: Request) {
         dateKey,
         existing && !isToday ? existing.reel_ids : null
       );
+      const dayPosts = getPostsForPageDate(dayReelsLookup, page.id, dateKey);
+      const carouselsCount = dayPosts.filter(
+        (p) => p.content_kind === "carousel"
+      ).length;
+      const singlePostsCount = dayPosts.filter(
+        (p) => p.content_kind === "post"
+      ).length;
+      const postMin = page.post_min ?? config.default_post_min;
 
       return {
         page_id: page.id,
@@ -211,14 +230,19 @@ export async function GET(request: Request) {
         date: dateKey,
         stories_count: storiesCount,
         reels_count: reelsCount,
+        posts_count: dayPosts.length,
+        carousels_count: carouselsCount,
+        single_posts_count: singlePostsCount,
         story_min: storyMin,
         reel_min: reelMin,
+        post_min: postMin,
         stories_short: storiesShort,
         reels_short: reelsShort,
         stories_done: storiesCount >= storyMin,
         reels_done: reelsCount >= reelMin,
         reel_views_that_day: reelViewsThatDay,
         reels: dayReels,
+        posts: dayPosts,
         status,
         locked_at: lockedAt,
         is_behind: status === "partial" || status === "missed",
@@ -226,6 +250,7 @@ export async function GET(request: Request) {
         cycle_reel_views: cycleMetrics.cycleReelViews,
         cycle_views_gained: cycleMetrics.cycleViewsGained,
         cycle_reels_count: cycleMetrics.totalReels,
+        cycle_posts_count: cycleMetrics.feedPostsPublishedInCycle,
         cycle_completion_pct: cycleMetrics.completionPct,
         monthly_views_target: cycleMetrics.monthlyViewsTarget,
         target_progress_pct: cycleMetrics.targetProgressPct,
@@ -252,6 +277,9 @@ export async function GET(request: Request) {
     totalStoriesTarget: rows.reduce((s, r) => s + r.story_min, 0),
     totalReels: rows.reduce((s, r) => s + r.reels_count, 0),
     totalReelsTarget: rows.reduce((s, r) => s + r.reel_min, 0),
+    totalPosts: rows.reduce((s, r) => s + r.posts_count, 0),
+    totalCarousels: rows.reduce((s, r) => s + r.carousels_count, 0),
+    totalSinglePosts: rows.reduce((s, r) => s + r.single_posts_count, 0),
   };
 
   return NextResponse.json({

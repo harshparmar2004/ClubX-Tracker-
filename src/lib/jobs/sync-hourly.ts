@@ -192,6 +192,7 @@ export async function syncSinglePage(
           id: m.id,
           page_id: page.id,
           media_product_type: m.media_product_type,
+          media_type: m.media_type ?? null,
           posted_at: m.timestamp,
           permalink: m.permalink,
           caption: m.caption,
@@ -199,13 +200,12 @@ export async function syncSinglePage(
       ),
     ]);
 
-    // 3. Tiered + bounded-parallel reel insights sync with daily/monthly bucket upsert:
-    //    - daily_live (HR button): refreshes 0–7d reels (>=15m old) + unseen reels, skips 31+d archive for speed
+    // 3. Tiered + bounded-parallel insights sync (Reels, Carousels & Photo Posts) with daily/monthly bucket upsert:
+    //    - daily_live (HR button): refreshes 0–7d content (>=15m old) + unseen items, skips 31+d archive for speed
     //    - full (2x/day safety sync): refreshes all due tiers including stalest-first 31+d archive (max 12/run)
     const config = await getAppConfigPublic(SYSTEM_CTX);
     const allPageReels = await listMedia(SYSTEM_CTX, {
       pageId: page.id,
-      productType: "REELS",
     });
     const existingSnapshots = await listMediaSnapshots(SYSTEM_CTX, {
       mediaIds: allPageReels.map((r) => r.id),

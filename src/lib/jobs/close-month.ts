@@ -20,6 +20,7 @@ import type {
   Story,
 } from "@/lib/db/types";
 import { computeMonthlyReelViews } from "@/lib/metrics/analytics";
+import { classifyContentKind, isTrackableFeedMedia } from "@/lib/metrics/media";
 import { summarizeCompliance } from "@/lib/metrics/status";
 import {
   getActiveCycleWindow,
@@ -74,7 +75,7 @@ export function computeMonthEndSnapshotForPage(params: {
   });
 
   const pageReels = reels.filter(
-    (m) => m.page_id === page.id && m.media_product_type === "REELS"
+    (m) => m.page_id === page.id && isTrackableFeedMedia(m)
   );
   const pageReelIds = new Set(pageReels.map((r) => r.id));
   const pageSnapshots = mediaSnapshots.filter((s) => pageReelIds.has(s.media_id));
@@ -102,7 +103,9 @@ export function computeMonthEndSnapshotForPage(params: {
   for (const reel of pageReels) {
     const postedMs = new Date(reel.posted_at).getTime();
     if (postedMs < startMs || postedMs >= endMs) continue;
-    reelsPublishedInCycle++;
+    if (classifyContentKind(reel) === "reel") {
+      reelsPublishedInCycle++;
+    }
 
     const list = snapsByMedia.get(reel.id) ?? [];
     const beforeEnd = list.filter(
@@ -265,7 +268,7 @@ export async function runCloseMonthJob(
         sinceIso: targetCycle.startUtc.toISOString(),
         untilIso: targetCycle.endUtc.toISOString(),
       }),
-      listMedia(SYSTEM_CTX, { productType: "REELS" }),
+      listMedia(SYSTEM_CTX),
       listMediaSnapshots(SYSTEM_CTX),
       listFollowerSnapshots(SYSTEM_CTX),
     ]);

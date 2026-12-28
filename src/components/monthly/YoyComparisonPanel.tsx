@@ -288,7 +288,7 @@ export function YoyComparisonPanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `pagetracker-yoy-${data.year}-vs-${data.compareYear}.csv`;
+    a.download = `clubx-tracker-yoy-${data.year}-vs-${data.compareYear}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };

@@ -33,6 +33,7 @@ import type {
   PageSafe,
   PageStatus,
   Profile,
+  ProfileInternal,
   Story,
   SyncLog,
   TokenAction,
@@ -111,6 +112,7 @@ function createCleanLiveStore(): DemoDataset {
       month_start_day: 1,
       default_story_min: 15,
       default_reel_min: 2,
+      default_post_min: 0,
       sync_frequency_minutes: 60,
       alert_rules: {
         missed_day: true,
@@ -216,6 +218,7 @@ function toPageSafe(p: PageInternal): PageSafe {
     last_error: p.last_error,
     story_min: p.story_min,
     reel_min: p.reel_min,
+    post_min: p.post_min ?? null,
     monthly_views_target: p.monthly_views_target,
     created_at: p.created_at,
     updated_at: p.updated_at,
@@ -244,6 +247,7 @@ function toAppConfigPublic(c: AppConfig): AppConfigPublic {
     month_start_day: c.month_start_day,
     default_story_min: c.default_story_min,
     default_reel_min: c.default_reel_min,
+    default_post_min: Number(c.default_post_min ?? 0),
     sync_frequency_minutes: c.sync_frequency_minutes,
     alert_rules: c.alert_rules,
     updated_at: c.updated_at,
@@ -315,6 +319,7 @@ export async function getAppConfigPublic(
       month_start_day: Number(row.month_start_day),
       default_story_min: Number(row.default_story_min),
       default_reel_min: Number(row.default_reel_min),
+      default_post_min: Number(row.default_post_min ?? 0),
       sync_frequency_minutes: Number(row.sync_frequency_minutes),
       alert_rules: row.alert_rules,
       updated_at: normalizeIso(row.updated_at),
@@ -372,6 +377,7 @@ export async function updateAppConfig(
     month_start_day: number;
     default_story_min: number;
     default_reel_min: number;
+    default_post_min: number;
     sync_frequency_minutes: number;
     alert_rules: AlertRules;
   }>
@@ -404,6 +410,8 @@ export async function updateAppConfig(
       c.default_story_min = patch.default_story_min;
     if (patch.default_reel_min !== undefined)
       c.default_reel_min = patch.default_reel_min;
+    if (patch.default_post_min !== undefined)
+      c.default_post_min = patch.default_post_min;
     if (patch.sync_frequency_minutes !== undefined)
       c.sync_frequency_minutes = patch.sync_frequency_minutes;
     if (patch.alert_rules !== undefined) c.alert_rules = patch.alert_rules;
@@ -439,6 +447,8 @@ export async function updateAppConfig(
       add("default_story_min", patch.default_story_min);
     if (patch.default_reel_min !== undefined)
       add("default_reel_min", patch.default_reel_min);
+    if (patch.default_post_min !== undefined)
+      add("default_post_min", patch.default_post_min);
     if (patch.sync_frequency_minutes !== undefined)
       add("sync_frequency_minutes", patch.sync_frequency_minutes);
     if (patch.alert_rules !== undefined)
@@ -489,6 +499,7 @@ export async function listPagesSafe(ctx: AccessContext): Promise<PageSafe[]> {
       last_error: r.last_error,
       story_min: normalizeNullableNum(r.story_min),
       reel_min: normalizeNullableNum(r.reel_min),
+      post_min: normalizeNullableNum(r.post_min),
       monthly_views_target: normalizeNullableNum(r.monthly_views_target),
       created_at: normalizeIso(r.created_at),
       updated_at: normalizeIso(r.updated_at),
@@ -539,6 +550,7 @@ export async function getPageWithDecryptedToken(
       last_error: r.last_error,
       story_min: normalizeNullableNum(r.story_min),
       reel_min: normalizeNullableNum(r.reel_min),
+      post_min: normalizeNullableNum(r.post_min),
       monthly_views_target: normalizeNullableNum(r.monthly_views_target),
       created_at: normalizeIso(r.created_at),
       updated_at: normalizeIso(r.updated_at),
@@ -568,6 +580,7 @@ export async function createOrUpsertPage(
     status?: PageStatus;
     story_min?: number | null;
     reel_min?: number | null;
+    post_min?: number | null;
     monthly_views_target?: number | null;
   }
 ): Promise<PageSafe> {
@@ -633,6 +646,7 @@ export async function createOrUpsertPage(
       if (input.status !== undefined) existing.status = input.status;
       if (input.story_min !== undefined) existing.story_min = input.story_min;
       if (input.reel_min !== undefined) existing.reel_min = input.reel_min;
+      if (input.post_min !== undefined) existing.post_min = input.post_min;
       if (input.monthly_views_target !== undefined)
         existing.monthly_views_target = input.monthly_views_target;
       existing.last_error =
@@ -659,6 +673,7 @@ export async function createOrUpsertPage(
       last_error: null,
       story_min: input.story_min ?? null,
       reel_min: input.reel_min ?? null,
+      post_min: input.post_min ?? null,
       monthly_views_target: input.monthly_views_target ?? null,
       created_at: now,
       updated_at: now,
@@ -716,6 +731,7 @@ export async function createOrUpsertPage(
       }
       if (input.story_min !== undefined) add("story_min", input.story_min);
       if (input.reel_min !== undefined) add("reel_min", input.reel_min);
+      if (input.post_min !== undefined) add("post_min", input.post_min);
       if (input.monthly_views_target !== undefined)
         add("monthly_views_target", input.monthly_views_target);
 
@@ -732,8 +748,8 @@ export async function createOrUpsertPage(
         city_name, owner_label, ig_user_id, username, account_type,
         encrypted_token, token_kind, token_fingerprint,
         token_issued_at, token_expires_at, status,
-        story_min, reel_min, monthly_views_target
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+        story_min, reel_min, post_min, monthly_views_target
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
       RETURNING *`,
       [
         trimmedCity,
@@ -749,6 +765,7 @@ export async function createOrUpsertPage(
         input.status ?? (encryptedToken ? "active" : "paused"),
         input.story_min ?? null,
         input.reel_min ?? null,
+        input.post_min ?? null,
         input.monthly_views_target ?? null,
       ]
     );
@@ -774,6 +791,7 @@ function mapPgPageToSafe(r: Record<string, unknown>): PageSafe {
     last_error: r.last_error ? String(r.last_error) : null,
     story_min: normalizeNullableNum(r.story_min),
     reel_min: normalizeNullableNum(r.reel_min),
+    post_min: normalizeNullableNum(r.post_min),
     monthly_views_target: normalizeNullableNum(r.monthly_views_target),
     created_at: normalizeIso(r.created_at),
     updated_at: normalizeIso(r.updated_at),
@@ -791,6 +809,7 @@ export async function updatePageFields(
     last_error: string | null;
     story_min: number | null;
     reel_min: number | null;
+    post_min: number | null;
     monthly_views_target: number | null;
     ig_user_id: string | null;
     username: string | null;
@@ -839,6 +858,7 @@ export async function updatePageFields(
     if (safeLastError !== undefined) p.last_error = safeLastError;
     if (patch.story_min !== undefined) p.story_min = patch.story_min;
     if (patch.reel_min !== undefined) p.reel_min = patch.reel_min;
+    if (patch.post_min !== undefined) p.post_min = patch.post_min;
     if (patch.monthly_views_target !== undefined)
       p.monthly_views_target = patch.monthly_views_target;
     if (patch.ig_user_id !== undefined) p.ig_user_id = patch.ig_user_id;
@@ -872,6 +892,7 @@ export async function updatePageFields(
     if (safeLastError !== undefined) add("last_error", safeLastError);
     if (patch.story_min !== undefined) add("story_min", patch.story_min);
     if (patch.reel_min !== undefined) add("reel_min", patch.reel_min);
+    if (patch.post_min !== undefined) add("post_min", patch.post_min);
     if (patch.monthly_views_target !== undefined)
       add("monthly_views_target", patch.monthly_views_target);
     if (patch.ig_user_id !== undefined) add("ig_user_id", patch.ig_user_id);
@@ -990,6 +1011,7 @@ export async function upsertMediaItems(
     id: string;
     page_id: string;
     media_product_type: string;
+    media_type?: string | null;
     posted_at: string;
     permalink: string | null;
     caption: string | null;
@@ -1006,10 +1028,17 @@ export async function upsertMediaItems(
     for (const item of items) {
       const prev = map.get(item.id);
       if (prev) {
+        prev.media_product_type =
+          item.media_product_type || prev.media_product_type;
+        if (item.media_type) prev.media_type = item.media_type;
         prev.permalink = item.permalink ?? prev.permalink;
         prev.caption = item.caption ?? prev.caption;
       } else {
-        const created: MediaItem = { ...item, first_seen_at: now };
+        const created: MediaItem = {
+          ...item,
+          media_type: item.media_type ?? null,
+          first_seen_at: now,
+        };
         store.media.push(created);
         map.set(item.id, created);
         inserted++;
@@ -1023,15 +1052,18 @@ export async function upsertMediaItems(
     let count = 0;
     for (const item of items) {
       const res = await client.query(
-        `INSERT INTO media (id, page_id, media_product_type, posted_at, permalink, caption)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO media (id, page_id, media_product_type, media_type, posted_at, permalink, caption)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (id) DO UPDATE SET
+           media_product_type = COALESCE(EXCLUDED.media_product_type, media.media_product_type),
+           media_type = COALESCE(EXCLUDED.media_type, media.media_type),
            permalink = COALESCE(EXCLUDED.permalink, media.permalink),
            caption = COALESCE(EXCLUDED.caption, media.caption)`,
         [
           item.id,
           item.page_id,
           item.media_product_type,
+          item.media_type ?? null,
           item.posted_at,
           item.permalink,
           item.caption,
@@ -1227,13 +1259,14 @@ export async function listMedia(
     }
     const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
     const res = await client.query(
-      `SELECT id, page_id, media_product_type, posted_at, permalink, caption, first_seen_at FROM media ${where} ORDER BY posted_at DESC`,
+      `SELECT id, page_id, media_product_type, media_type, posted_at, permalink, caption, first_seen_at FROM media ${where} ORDER BY posted_at DESC`,
       vals
     );
     return res.rows.map((r) => ({
       id: r.id,
       page_id: r.page_id,
       media_product_type: r.media_product_type,
+      media_type: r.media_type ?? null,
       posted_at: normalizeIso(r.posted_at),
       permalink: r.permalink,
       caption: r.caption,
@@ -2045,29 +2078,171 @@ export async function resolveAlert(
 }
 
 // =============================================================================
-// TEAM PROFILES
+// TEAM PROFILES (Strict Super Admin Allowlist + Salted Scrypt Password Auth)
 // =============================================================================
+
+function toSafeProfile(r: {
+  id: string;
+  email: string;
+  name: string;
+  role: Profile["role"];
+  status: Profile["status"];
+  password_hash?: string | null;
+  invited_by: string | null;
+  created_at: string | Date;
+  updated_at: string | Date;
+}): Profile {
+  return {
+    id: r.id,
+    email: r.email,
+    name: r.name,
+    role: r.role,
+    status: r.status,
+    has_password: Boolean(r.password_hash),
+    invited_by: r.invited_by,
+    created_at: normalizeIso(r.created_at),
+    updated_at: normalizeIso(r.updated_at),
+  };
+}
+
+function toInternalProfile(r: {
+  id: string;
+  email: string;
+  name: string;
+  role: Profile["role"];
+  status: Profile["status"];
+  password_hash?: string | null;
+  invited_by: string | null;
+  created_at: string | Date;
+  updated_at: string | Date;
+}): ProfileInternal {
+  return {
+    ...toSafeProfile(r),
+    password_hash: r.password_hash ?? null,
+  };
+}
 
 export async function listProfiles(ctx: AccessContext): Promise<Profile[]> {
   if (useLocalDemoStore()) {
-    return [...loadDemoStore().profiles].sort((a, b) =>
-      a.created_at.localeCompare(b.created_at)
-    );
+    return [...loadDemoStore().profiles]
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map(toSafeProfile);
   }
   return withRlsClient(ctx.role, ctx.userId, async (client) => {
     const res = await client.query(
       "SELECT * FROM profiles ORDER BY created_at ASC"
     );
-    return res.rows.map((r) => ({
-      id: r.id,
-      email: r.email,
-      name: r.name,
-      role: r.role,
-      status: r.status,
-      invited_by: r.invited_by,
-      created_at: normalizeIso(r.created_at),
-      updated_at: normalizeIso(r.updated_at),
-    }));
+    return res.rows.map(toSafeProfile);
+  });
+}
+
+/**
+ * Server-only lookup by email including password_hash (NEVER expose to client).
+ */
+export async function getProfileAuthByEmail(
+  email: string
+): Promise<ProfileInternal | null> {
+  const emailLower = email.trim().toLowerCase();
+  if (!emailLower) return null;
+
+  if (useLocalDemoStore()) {
+    const match = loadDemoStore().profiles.find(
+      (p) => p.email.toLowerCase() === emailLower
+    );
+    return match ? toInternalProfile(match) : null;
+  }
+
+  return withRlsClient("system", null, async (client) => {
+    const res = await client.query(
+      "SELECT * FROM profiles WHERE LOWER(email) = $1 LIMIT 1",
+      [emailLower]
+    );
+    if (!res.rows[0]) return null;
+    return toInternalProfile(res.rows[0]);
+  });
+}
+
+/**
+ * Strict email allowlist check: true ONLY if the email is already an authorized
+ * Super Admin in `profiles` or matches ADMIN_BOOTSTRAP_EMAIL / empty-table bootstrap.
+ */
+export async function isAuthorizedAdminEmail(email: string): Promise<boolean> {
+  const emailLower = email.trim().toLowerCase();
+  if (!emailLower) return false;
+
+  const bootstrapAdmin = (
+    process.env.ADMIN_BOOTSTRAP_EMAIL ?? ""
+  )
+    .trim()
+    .toLowerCase();
+  if (bootstrapAdmin && emailLower === bootstrapAdmin) {
+    return true;
+  }
+
+  const existing = await getProfileAuthByEmail(emailLower);
+  if (existing) {
+    return existing.role === "admin";
+  }
+
+  // Only allow first-ever bootstrap if literally zero admins exist yet
+  if (useLocalDemoStore()) {
+    return (
+      loadDemoStore().profiles.filter((p) => p.role === "admin").length === 0
+    );
+  }
+  return withRlsClient("system", null, async (client) => {
+    const res = await client.query(
+      "SELECT COUNT(*)::int AS cnt FROM profiles WHERE role = 'admin'"
+    );
+    return Number(res.rows[0]?.cnt ?? 0) === 0;
+  });
+}
+
+/**
+ * Sets or resets a Super Admin's salted scrypt password hash and optionally
+ * marks the profile active (when activated by the user on first login).
+ */
+export async function setProfilePassword(
+  ctx: AccessContext,
+  profileId: string,
+  passwordHash: string | null,
+  options?: { activate?: boolean }
+): Promise<Profile> {
+  assertWriteRole(ctx);
+  const now = new Date().toISOString();
+
+  if (useLocalDemoStore()) {
+    const store = loadDemoStore();
+    const target = store.profiles.find((p) => p.id === profileId);
+    if (!target) throw new Error("Super Admin profile not found.");
+    target.password_hash = passwordHash;
+    if (options?.activate) {
+      target.status = "active";
+    } else if (passwordHash === null) {
+      target.status = "invited";
+    }
+    target.updated_at = now;
+    saveDemoStore(store);
+    return toSafeProfile(target);
+  }
+
+  return withRlsClient(ctx.role, ctx.userId, async (client) => {
+    const nextStatus = options?.activate
+      ? "active"
+      : passwordHash === null
+        ? "invited"
+        : null;
+    const res = await client.query(
+      `UPDATE profiles
+          SET password_hash = $2,
+              status = COALESCE($3, status),
+              updated_at = NOW()
+        WHERE id = $1
+        RETURNING *`,
+      [profileId, passwordHash, nextStatus]
+    );
+    if (!res.rows[0]) throw new Error("Super Admin profile not found.");
+    return toSafeProfile(res.rows[0]);
   });
 }
 
@@ -2093,7 +2268,7 @@ export async function findOrCreateProfileForUser(params: {
       if (params.name) byIdOrEmail.name = params.name;
       byIdOrEmail.updated_at = new Date().toISOString();
       saveDemoStore(store);
-      return byIdOrEmail;
+      return toSafeProfile(byIdOrEmail);
     }
     // Private workspace: only auto-bootstrap the very first Super Admin or ADMIN_BOOTSTRAP_EMAIL
     const canBootstrap =
@@ -2101,19 +2276,20 @@ export async function findOrCreateProfileForUser(params: {
       (bootstrapAdmin !== "" && emailLower === bootstrapAdmin);
     if (!canBootstrap) return null;
 
-    const created: Profile = {
+    const created: ProfileInternal = {
       id: params.id,
       email: emailLower,
       name: params.name || emailLower.split("@")[0],
       role: "admin",
       status: "active",
+      password_hash: null,
       invited_by: null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
     store.profiles.push(created);
     saveDemoStore(store);
-    return created;
+    return toSafeProfile(created);
   }
 
   return withRlsClient("system", null, async (client) => {
@@ -2129,17 +2305,7 @@ export async function findOrCreateProfileForUser(params: {
          WHERE id = $3 RETURNING *`,
         [params.id, params.name, row.id]
       );
-      const r = updated.rows[0];
-      return {
-        id: r.id,
-        email: r.email,
-        name: r.name,
-        role: r.role,
-        status: r.status,
-        invited_by: r.invited_by,
-        created_at: normalizeIso(r.created_at),
-        updated_at: normalizeIso(r.updated_at),
-      };
+      return toSafeProfile(updated.rows[0]);
     }
 
     const countRes = await client.query(
@@ -2155,23 +2321,18 @@ export async function findOrCreateProfileForUser(params: {
        VALUES ($1, $2, $3, 'admin', 'active') RETURNING *`,
       [params.id, emailLower, params.name || emailLower.split("@")[0]]
     );
-    const r = ins.rows[0];
-    return {
-      id: r.id,
-      email: r.email,
-      name: r.name,
-      role: r.role,
-      status: r.status,
-      invited_by: r.invited_by,
-      created_at: normalizeIso(r.created_at),
-      updated_at: normalizeIso(r.updated_at),
-    };
+    return toSafeProfile(ins.rows[0]);
   });
 }
 
 export async function inviteTeamMember(
   ctx: AccessContext,
-  input: { email: string; name: string; role: UserRole }
+  input: {
+    email: string;
+    name: string;
+    role: UserRole;
+    password_hash?: string | null;
+  }
 ): Promise<Profile> {
   assertWriteRole(ctx);
   const emailLower = input.email.trim().toLowerCase();
@@ -2185,32 +2346,37 @@ export async function inviteTeamMember(
     if (existing) {
       existing.name = input.name.trim() || existing.name;
       existing.role = input.role;
+      if (input.password_hash !== undefined) {
+        existing.password_hash = input.password_hash;
+      }
       existing.updated_at = now;
       saveDemoStore(store);
-      return existing;
+      return toSafeProfile(existing);
     }
-    const created: Profile = {
+    const created: ProfileInternal = {
       id: `invite-${crypto.randomUUID()}`,
       email: emailLower,
       name: input.name.trim() || emailLower.split("@")[0],
       role: input.role,
       status: "invited",
+      password_hash: input.password_hash ?? null,
       invited_by: ctx.userId,
       created_at: now,
       updated_at: now,
     };
     store.profiles.push(created);
     saveDemoStore(store);
-    return created;
+    return toSafeProfile(created);
   }
 
   return withRlsClient(ctx.role, ctx.userId, async (client) => {
     const res = await client.query(
-      `INSERT INTO profiles (id, email, name, role, status, invited_by)
-       VALUES ($1, $2, $3, $4, 'invited', $5)
+      `INSERT INTO profiles (id, email, name, role, status, invited_by, password_hash)
+       VALUES ($1, $2, $3, $4, 'invited', $5, $6)
        ON CONFLICT (email) DO UPDATE SET
          name = EXCLUDED.name,
          role = EXCLUDED.role,
+         password_hash = COALESCE(EXCLUDED.password_hash, profiles.password_hash),
          updated_at = NOW()
        RETURNING *`,
       [
@@ -2219,19 +2385,10 @@ export async function inviteTeamMember(
         input.name.trim() || emailLower.split("@")[0],
         input.role,
         ctx.userId,
+        input.password_hash ?? null,
       ]
     );
-    const r = res.rows[0];
-    return {
-      id: r.id,
-      email: r.email,
-      name: r.name,
-      role: r.role,
-      status: r.status,
-      invited_by: r.invited_by,
-      created_at: normalizeIso(r.created_at),
-      updated_at: normalizeIso(r.updated_at),
-    };
+    return toSafeProfile(res.rows[0]);
   });
 }
 
@@ -2248,7 +2405,7 @@ export async function updateProfileRole(
     p.role = role;
     p.updated_at = new Date().toISOString();
     saveDemoStore(store);
-    return p;
+    return toSafeProfile(p);
   }
   return withRlsClient(ctx.role, ctx.userId, async (client) => {
     const res = await client.query(
@@ -2256,17 +2413,7 @@ export async function updateProfileRole(
       [profileId, role]
     );
     if (!res.rows[0]) throw new Error("User not found");
-    const r = res.rows[0];
-    return {
-      id: r.id,
-      email: r.email,
-      name: r.name,
-      role: r.role,
-      status: r.status,
-      invited_by: r.invited_by,
-      created_at: normalizeIso(r.created_at),
-      updated_at: normalizeIso(r.updated_at),
-    };
+    return toSafeProfile(res.rows[0]);
   });
 }
 

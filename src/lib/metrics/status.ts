@@ -11,15 +11,27 @@ import type { DailyRecord, DailyStatus, SyncLog, TokenLog } from "@/lib/db/types
 export function computeDailyStatus(params: {
   storiesCount: number;
   reelsCount: number;
+  postsCount?: number;
   storyMin: number;
   reelMin: number;
+  postMin?: number;
   isSyncUnreliable: boolean;
 }): DailyStatus {
-  const { storiesCount, reelsCount, storyMin, reelMin, isSyncUnreliable } = params;
+  const {
+    storiesCount,
+    reelsCount,
+    postsCount = 0,
+    storyMin,
+    reelMin,
+    postMin = 0,
+    isSyncUnreliable,
+  } = params;
 
   // Even if sync had intermittent errors, if we ALREADY observed enough items to meet the full target,
   // the page demonstrably met its daily minimum.
-  if (storiesCount >= storyMin && reelsCount >= reelMin) {
+  // Optional Posts/Carousels minimum (default 0) never blocks completion unless explicitly > 0.
+  const postsMet = postMin <= 0 || postsCount >= postMin;
+  if (storiesCount >= storyMin && reelsCount >= reelMin && postsMet) {
     return "complete";
   }
 
@@ -27,7 +39,7 @@ export function computeDailyStatus(params: {
     return "incomplete";
   }
 
-  if (storiesCount > 0 || reelsCount > 0) {
+  if (storiesCount > 0 || reelsCount > 0 || postsCount > 0) {
     return "partial";
   }
 

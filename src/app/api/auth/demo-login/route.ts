@@ -5,60 +5,63 @@ import {
   getSessionUser,
   isNeonAuthConfigured,
 } from "@/lib/auth/server";
+import { hashPassword, safeEqual, verifyPassword } from "@/lib/crypto";
 import { isDemoModeEnabled } from "@/lib/db/pool";
-import { listProfiles, recordAuditLog } from "@/lib/db/repository";
+import {
+  findOrCreateProfileForUser,
+  getProfileAuthByEmail,
+  recordAuditLog,
+  setProfilePassword,
+} from "@/lib/db/repository";
 import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
 
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
-const DEMO_CREDENTIALS: Record<
-  string,
-  { password: string; id: string; name: string }
-> = IS_PRODUCTION
+const DEV_BOOTSTRAP_PASSWORDS: Record<string, string> = IS_PRODUCTION
   ? {}
   : {
-      "admin@pagetracker.local": {
-        password: "admin123",
-        id: "demo-admin-1",
-        name: "Alex Rivera",
-      },
-      "ops@pagetracker.local": {
-        password: "admin123",
-        id: "demo-admin-2",
-        name: "Samira Shah",
-      },
+      "admin@pagetracker.local": "admin123",
+      "ops@pagetracker.local": "admin123",
     };
+
+function buildSessionResponse(
+  request: Request,
+  user: { id: string; email: string; name: string },
+  extra?: Record<string, unknown>
+) {
+  const token = createDemoSessionToken(user);
+  const isHttps =
+    request.url.startsWith("https://") ||
+    request.headers.get("x-forwarded-proto") === "https";
+
+  const res = NextResponse.json({
+    ok: true,
+    user,
+    ...extra,
+  });
+  res.cookies.set(DEMO_SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isHttps,
+    path: "/",
+    maxAge: 60 * 60 * 24 * 7,
+  });
+  return res;
+}
 
 export async function GET() {
   const user = await getSessionUser();
-  const localAuthEnabled =
-    !IS_PRODUCTION && (!isNeonAuthConfigured() || isDemoModeEnabled());
   return NextResponse.json({
     demoMode: !IS_PRODUCTION && isDemoModeEnabled(),
-    localAuthEnabled,
+    // DB-backed authorized-email auth works in both dev and production (Neon Postgres / local)
+    localAuthEnabled: true,
+    devQuickFillEnabled: !IS_PRODUCTION && !isNeonAuthConfigured(),
     neonAuthEnabled: isNeonAuthConfigured(),
     user,
   });
 }
 
 export async function POST(request: Request) {
-  if (IS_PRODUCTION) {
-    return NextResponse.json(
-      {
-        error:
-          "Local development login is disabled in production. Sign in via Managed Neon Auth.",
-      },
-      { status: 403 }
-    );
-  }
-
-  if (isNeonAuthConfigured() && !isDemoModeEnabled()) {
-    return NextResponse.json(
-      { error: "Local login is disabled when Managed Neon Auth is configured." },
-      { status: 403 }
-    );
-  }
-
   const ip = getClientIp(request);
   const rl = checkRateLimit({
     key: `login:${ip}`,
@@ -77,80 +80,214 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => ({}))) as {
     email?: string;
     password?: string;
+    confirmPassword?: string;
+    mode?: "signin" | "activate";
   };
+
   const email = (body.email || "").trim().toLowerCase();
   const password = body.password || "";
+  const confirmPassword = body.confirmPassword || "";
+  const mode = body.mode === "activate" ? "activate" : "signin";
 
   if (!email || !password) {
     return NextResponse.json(
-      { error: "Email and password are required." },
+      { error: "Work email and password are required." },
       { status: 400 }
     );
   }
 
-  // Check built-in demo Super Admin credentials or authorized Super Admin emails
-  let userRecord = DEMO_CREDENTIALS[email];
-  if (userRecord) {
-    if (password !== userRecord.password) {
+  // 1. Strict database allowlist lookup — ONLY emails authorized in Settings -> Super Admins
+  let profile = await getProfileAuthByEmail(email);
+
+  // Optional production-safe bootstrap via env vars (ADMIN_BOOTSTRAP_EMAIL + ADMIN_BOOTSTRAP_PASSWORD)
+  const bootstrapEmail = (process.env.ADMIN_BOOTSTRAP_EMAIL || "")
+    .trim()
+    .toLowerCase();
+  const bootstrapPassword = (process.env.ADMIN_BOOTSTRAP_PASSWORD || "").trim();
+
+  if (!profile && bootstrapEmail && email === bootstrapEmail) {
+    const created = await findOrCreateProfileForUser({
+      id: `bootstrap-${email}`,
+      email,
+      name: "Super Admin",
+    });
+    if (created) {
+      profile = await getProfileAuthByEmail(email);
+    }
+  }
+
+  if (!profile || profile.role !== "admin") {
+    await recordAuditLog(
+      { role: "system", userId: null },
+      {
+        actor_email: email,
+        action: "auth.sign_in_denied",
+        target_type: "auth",
+        target_id: email,
+        summary: `Blocked ${mode} attempt for unauthorized email ${email}.`,
+        ip_address: ip,
+        ok: false,
+      }
+    );
+    return NextResponse.json(
+      {
+        error:
+          "Access denied. This email is not authorized. Ask a Super Admin to add your email in Settings → Super Admins, or open the Company Live Board.",
+      },
+      { status: 403 }
+    );
+  }
+
+  // 2. First-time password activation flow for authorized emails pre-added in Settings
+  if (mode === "activate") {
+    if (profile.password_hash) {
       return NextResponse.json(
-        { error: "Invalid email or password." },
-        { status: 401 }
+        {
+          error:
+            "This Super Admin account already has a password set. Please sign in with your password.",
+        },
+        { status: 409 }
       );
     }
-  } else {
-    const profiles = await listProfiles({ role: "system", userId: null });
-    const match = profiles.find(
-      (p) => p.email.toLowerCase() === email && p.role === "admin"
+    if (password.length < 8) {
+      return NextResponse.json(
+        { error: "Choose a password with at least 8 characters." },
+        { status: 400 }
+      );
+    }
+    if (password !== confirmPassword) {
+      return NextResponse.json(
+        { error: "Passwords do not match. Please re-enter both fields." },
+        { status: 400 }
+      );
+    }
+
+    const hashed = hashPassword(password);
+    const activated = await setProfilePassword(
+      { role: "system", userId: profile.id },
+      profile.id,
+      hashed,
+      { activate: true }
     );
-    if (!match) {
+
+    await recordAuditLog(
+      { role: "system", userId: activated.id },
+      {
+        actor_id: activated.id,
+        actor_email: activated.email,
+        action: "auth.account_activated",
+        target_type: "profile",
+        target_id: activated.email,
+        summary: `Super Admin ${activated.email} set their password and activated their account.`,
+        ip_address: ip,
+        ok: true,
+      }
+    );
+
+    return buildSessionResponse(request, {
+      id: activated.id,
+      email: activated.email,
+      name: activated.name,
+    });
+  }
+
+  // 3. Standard Sign-In flow
+  if (profile.password_hash) {
+    if (!verifyPassword(password, profile.password_hash)) {
       await recordAuditLog(
         { role: "system", userId: null },
         {
           actor_email: email,
-          action: "auth.sign_in_denied",
+          action: "auth.sign_in_failed",
           target_type: "auth",
           target_id: email,
-          summary: `Blocked sign-in attempt for unauthorized email ${email}.`,
+          summary: `Invalid password attempt for Super Admin ${email}.`,
           ip_address: ip,
           ok: false,
         }
       );
       return NextResponse.json(
-        { error: "Access denied. This email is not authorized as a Super Admin." },
-        { status: 403 }
-      );
-    }
-    if (password.length < 6) {
-      return NextResponse.json(
-        { error: "Password must be at least 6 characters." },
+        { error: "Invalid email or password." },
         { status: 401 }
       );
     }
-    userRecord = { id: match.id, name: match.name, password };
+
+    // Mark active on first login if an admin pre-assigned an initial password
+    if (profile.status !== "active") {
+      await findOrCreateProfileForUser({
+        id: profile.id,
+        email: profile.email,
+        name: profile.name,
+      });
+    }
+
+    await recordAuditLog(
+      { role: "system", userId: profile.id },
+      {
+        actor_id: profile.id,
+        actor_email: profile.email,
+        action: "auth.sign_in",
+        target_type: "auth",
+        target_id: profile.email,
+        summary: `Super Admin ${profile.email} signed in.`,
+        ip_address: ip,
+        ok: true,
+      }
+    );
+
+    return buildSessionResponse(request, {
+      id: profile.id,
+      email: profile.email,
+      name: profile.name,
+    });
   }
 
-  const token = createDemoSessionToken({
-    id: userRecord.id,
-    email,
-    name: userRecord.name,
-  });
+  // 4. Profile exists in DB as authorized Super Admin, but has no password_hash yet
+  // (a) Production-safe env bootstrap password for ADMIN_BOOTSTRAP_EMAIL
+  if (
+    bootstrapEmail &&
+    email === bootstrapEmail &&
+    bootstrapPassword.length >= 8 &&
+    safeEqual(password, bootstrapPassword)
+  ) {
+    const hashed = hashPassword(password);
+    const activated = await setProfilePassword(
+      { role: "system", userId: profile.id },
+      profile.id,
+      hashed,
+      { activate: true }
+    );
+    return buildSessionResponse(request, {
+      id: activated.id,
+      email: activated.email,
+      name: activated.name,
+    });
+  }
 
-  const isHttps =
-    request.url.startsWith("https://") ||
-    request.headers.get("x-forwarded-proto") === "https";
+  // (b) Local development-only convenience credentials (STRICTLY disabled in production)
+  const devPassword = DEV_BOOTSTRAP_PASSWORDS[email];
+  if (!IS_PRODUCTION && devPassword) {
+    if (!safeEqual(password, devPassword)) {
+      return NextResponse.json(
+        { error: "Invalid email or password." },
+        { status: 401 }
+      );
+    }
+    return buildSessionResponse(request, {
+      id: profile.id,
+      email: profile.email,
+      name: profile.name,
+    });
+  }
 
-  const res = NextResponse.json({
-    ok: true,
-    user: { id: userRecord.id, email, name: userRecord.name },
-  });
-  res.cookies.set(DEMO_SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: isHttps,
-    path: "/",
-    maxAge: 60 * 60 * 24 * 7,
-  });
-  return res;
+  // (c) Pre-authorized Super Admin whose password has not been assigned yet in backend / Settings
+  return NextResponse.json(
+    {
+      error:
+        "Password is not set for this account yet. Ask a Super Admin to assign a password in Settings → Super Admins.",
+    },
+    { status: 403 }
+  );
 }
 
 export async function DELETE() {

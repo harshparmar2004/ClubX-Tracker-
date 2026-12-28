@@ -144,7 +144,7 @@ export async function GET(request: Request) {
     listMonthlySnapshots(auth.ctx),
     listDailyRecords(auth.ctx),
     listStories(auth.ctx),
-    listMedia(auth.ctx, { productType: "REELS" }),
+    listMedia(auth.ctx),
     listMediaSnapshots(auth.ctx),
     listFollowerSnapshots(auth.ctx),
   ]);

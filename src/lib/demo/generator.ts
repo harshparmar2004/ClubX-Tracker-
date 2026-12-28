@@ -13,6 +13,7 @@ import type {
   PageInternal,
   PageSafe,
   Profile,
+  ProfileInternal,
   Story,
   SyncLog,
   TokenLog,
@@ -27,7 +28,7 @@ import {
 
 export interface DemoDataset {
   storeVersion?: number;
-  profiles: Profile[];
+  profiles: ProfileInternal[];
   appConfig: AppConfig;
   pages: PageInternal[];
   stories: Story[];
@@ -162,6 +163,7 @@ export function generateDemoDataset(now = new Date()): DemoDataset {
     month_start_day: 1,
     default_story_min: defaultStoryMin,
     default_reel_min: defaultReelMin,
+    default_post_min: 0,
     sync_frequency_minutes: 60,
     alert_rules: {
       missed_day: true,
@@ -224,6 +226,7 @@ export function generateDemoDataset(now = new Date()): DemoDataset {
         : null,
       story_min: bp.storyMinOverride,
       reel_min: bp.reelMinOverride,
+      post_min: null,
       monthly_views_target: bp.monthlyViewsTarget,
       created_at: new Date(now.getTime() - 55 * 86_400_000).toISOString(),
       updated_at: now.toISOString(),
@@ -643,6 +646,7 @@ export function generateDemoDataset(now = new Date()): DemoDataset {
     last_error: p.last_error,
     story_min: p.story_min,
     reel_min: p.reel_min,
+    post_min: p.post_min,
     monthly_views_target: p.monthly_views_target,
     created_at: p.created_at,
     updated_at: p.updated_at,

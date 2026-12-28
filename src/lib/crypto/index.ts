@@ -136,9 +136,56 @@ export function redactSecrets(input: string | null | undefined): string {
   return input
     .replace(/\b(EAA|IGAA|IGQV)[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_TOKEN]")
     .replace(/enc:v1:[A-Za-z0-9+/=:-]+/g, "[REDACTED_CIPHERTEXT]")
+    .replace(/scrypt:v1:[A-Za-z0-9:]+/g, "[REDACTED_PASSWORD_HASH]")
     .replace(/(access_token|client_secret|token)=([^&\s"']+)/gi, "$1=[REDACTED]")
     .replace(/(Authorization:\s*Bearer\s+)[^\s"']+/gi, "$1[REDACTED]")
     .replace(/(Bearer\s+)(EAA|IGAA|IGQV)[^\s"']+/gi, "$1[REDACTED]");
+}
+
+const PASSWORD_HASH_PREFIX = "scrypt:v1:";
+
+/**
+ * Hashes a user password with a random 16-byte salt using Node's native scrypt.
+ * Format: `scrypt:v1:<salt_hex>:<derived_key_hex>`.
+ */
+export function hashPassword(plaintext: string): string {
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.scryptSync(plaintext, salt, 64, {
+    N: 16384,
+    r: 8,
+    p: 1,
+  });
+  return `${PASSWORD_HASH_PREFIX}${salt.toString("hex")}:${derived.toString("hex")}`;
+}
+
+/**
+ * Verifies a plaintext password against a stored `scrypt:v1:` hash using
+ * constant-time comparison.
+ */
+export function verifyPassword(
+  plaintext: string,
+  storedHash: string | null | undefined
+): boolean {
+  if (!storedHash || !storedHash.startsWith(PASSWORD_HASH_PREFIX)) {
+    return false;
+  }
+  const body = storedHash.slice(PASSWORD_HASH_PREFIX.length);
+  const parts = body.split(":");
+  if (parts.length !== 2) return false;
+  const [saltHex, keyHex] = parts;
+  try {
+    const salt = Buffer.from(saltHex, "hex");
+    const expected = Buffer.from(keyHex, "hex");
+    if (salt.length < 8 || expected.length !== 64) return false;
+    const derived = crypto.scryptSync(plaintext, salt, 64, {
+      N: 16384,
+      r: 8,
+      p: 1,
+    });
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
 }
 
 /**

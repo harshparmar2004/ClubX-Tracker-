@@ -23,7 +23,18 @@ function readActiveTheme(): ThemeMode {
 
 function applyTheme(next: ThemeMode) {
   if (typeof document === "undefined") return;
-  document.documentElement.dataset.theme = next;
+  const root = document.documentElement;
+  // Suppress CSS color/background transitions during theme flip so all cards,
+  // buttons, inputs, and links switch atomically with zero desynced frames.
+  root.classList.add("theme-switching");
+  root.dataset.theme = next;
+  // Force synchronous style recalculation while transitions are suppressed
+  void window.getComputedStyle(root).backgroundColor;
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      root.classList.remove("theme-switching");
+    });
+  });
   try {
     window.localStorage.setItem(STORAGE_KEY, next);
   } catch {
