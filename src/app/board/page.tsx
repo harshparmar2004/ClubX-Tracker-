@@ -250,6 +250,13 @@ const MONTHS = [
   "December",
 ];
 
+function formatReadableDateKey(dateKey: string): string {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  if (!y || !m || !d) return dateKey;
+  const monthName = MONTHS[m - 1] ?? "";
+  return `${d} ${monthName} ${y}`;
+}
+
 const STATUS_FILTER_OPTIONS = [
   { value: "", label: "All Statuses", dot: "bg-fg-subtle" },
   { value: "complete", label: "Complete", dot: "bg-success" },
@@ -855,31 +862,21 @@ function CompanyBoardContent() {
               </div>
             )}
 
-            {/* Clean Editorial Header: Today's Team Progress + Green Live Pill + Timeline + Date Picker */}
+            {/* Clean Editorial Header: Today's Team Progress + Unboxed Timeline with Full Date */}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <h1 className="font-display text-lg font-semibold tracking-tight text-fg sm:text-[19px]">
                     Today&apos;s Team Progress
                   </h1>
-                  {liveData &&
-                    (liveData.isToday ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-success-border bg-success-soft px-2.5 py-0.5 text-[11px] font-semibold text-success glow-chip-success">
-                        <span className="dot-live-glow h-1.5 w-1.5 rounded-full" />
-                        Live
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface-2 px-2.5 py-0.5 text-[11px] font-semibold text-fg-muted">
-                        <Lock className="h-3 w-3" />
-                        Archived · {liveData.dateKey}
-                      </span>
-                    ))}
                   {liveData && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-fg-muted">
-                      <Clock className="h-3 w-3 text-primary-light" />
-                      12:00 AM &ndash;{" "}
-                      {formatHourLabel12h(liveData.dailyCutoffHour)} IST &middot;{" "}
-                      {liveData.cycle.label}
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium tabular-nums text-fg-muted">
+                      <Clock className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
+                      <span>
+                        12:00 AM &ndash;{" "}
+                        {formatHourLabel12h(liveData.dailyCutoffHour)} IST
+                        &middot; {formatReadableDateKey(liveData.dateKey)}
+                      </span>
                     </span>
                   )}
                 </div>
