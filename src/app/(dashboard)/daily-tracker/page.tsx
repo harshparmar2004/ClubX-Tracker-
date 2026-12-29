@@ -37,6 +37,11 @@ import {
   type DayReelLinkItem,
 } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
+import {
+  fetchJsonCached,
+  getCachedJson,
+  invalidateClientCache,
+} from "@/lib/cache/client-cache";
 import type { ContentKind, DailyStatus, PageStatus, Story } from "@/lib/db/types";
 import {
   extractReelShortCode,
@@ -231,7 +236,9 @@ function formatCountdown(ms: number): string {
 
 export default function DailyTrackerPage() {
   const [selectedDate, setSelectedDate] = useState<string>("");
-  const [data, setData] = useState<DailyTrackerData | null>(null);
+  const [data, setData] = useState<DailyTrackerData | null>(() =>
+    getCachedJson<DailyTrackerData>("/api/daily-tracker")
+  );
   const [statusTab, setStatusTab] = useState<StatusTab>("all");
   const [search, setSearch] = useState("");
   const [ownerFilter, setOwnerFilter] = useState("");
@@ -297,22 +304,33 @@ export default function DailyTrackerPage() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const load = useCallback(async (date?: string) => {
+  const load = useCallback(async (date?: string, force = false) => {
     const qs = date ? `?date=${encodeURIComponent(date)}` : "";
-    const res = await fetch(`/api/daily-tracker${qs}`, { cache: "no-store" });
-    if (res.status === 401) {
-      window.location.href = "/login";
-      return;
+    const url = `/api/daily-tracker${qs}`;
+    if (!force) {
+      const cached = getCachedJson<DailyTrackerData>(url);
+      if (cached && Array.isArray(cached.rows)) {
+        setData(cached);
+        if (!date && cached.dateKey) setSelectedDate(cached.dateKey);
+      }
     }
-    if (!res.ok) return;
-    const d = (await res.json()) as Partial<DailyTrackerData>;
-    if (!d || !Array.isArray(d.rows)) return;
-    setData(d as DailyTrackerData);
-    if (!date && d.dateKey) setSelectedDate(d.dateKey);
+    try {
+      const d = await fetchJsonCached<Partial<DailyTrackerData>>(url, {
+        force,
+        staleMs: 20_000,
+      });
+      if (!d || !Array.isArray(d.rows)) return;
+      setData(d as DailyTrackerData);
+      if (!date && d.dateKey) setSelectedDate(d.dateKey);
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("401")) {
+        window.location.href = "/login";
+      }
+    }
   }, []);
 
   useEffect(() => {
-    load(selectedDate || undefined);
+    load(selectedDate || undefined, false);
   }, [selectedDate, load]);
 
   const fetchFleetSyncStatus = useCallback(async (): Promise<SyncJobState | null> => {
@@ -339,7 +357,8 @@ export default function DailyTrackerPage() {
     prevSyncStatusRef.current = curr;
 
     if (prev === "running" && (curr === "completed" || curr === "failed")) {
-      void load(selectedDate || undefined);
+      invalidateClientCache();
+      void load(selectedDate || undefined, true);
     }
 
     if (curr !== "running") return;

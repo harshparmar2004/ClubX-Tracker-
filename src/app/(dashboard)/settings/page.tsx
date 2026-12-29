@@ -47,6 +47,7 @@ import type {
   PageSafe,
   Profile,
 } from "@/lib/db/types";
+import { invalidateClientCache } from "@/lib/cache/client-cache";
 import { formatDateShort, formatRelativeTime } from "@/lib/format";
 import type { AccountPermissionsReport } from "@/lib/instagram/types";
 import { formatHourLabel12h } from "@/lib/metrics/timezone";
@@ -206,6 +207,7 @@ function SettingsContent() {
   };
 
   const loadAll = useCallback(async () => {
+    invalidateClientCache();
     try {
       const [metaRes, pagesRes, teamRes, alertsRes] = await Promise.all([
         fetch("/api/settings/meta-app").then((r) => r.json()),

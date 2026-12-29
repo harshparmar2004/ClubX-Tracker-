@@ -29,6 +29,10 @@ import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { CopyLinkButton } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
+import {
+  fetchJsonCached,
+  getCachedJson,
+} from "@/lib/cache/client-cache";
 import type { ContentKind } from "@/lib/db/types";
 import {
   extractReelShortCode,
@@ -137,7 +141,11 @@ export default function ReelAnalyticsPage() {
   // Top Monthly Fleet Overview state
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
-  const [data, setData] = useState<ReelsApiResponse | null>(null);
+  const [data, setData] = useState<ReelsApiResponse | null>(() =>
+    getCachedJson<ReelsApiResponse>(
+      `/api/reels?year=${now.getFullYear()}&month=${now.getMonth() + 1}`
+    )
+  );
   const [chartMetric, setChartMetric] = useState<ChartMetric>("monthlyViews");
 
   // Dedicated Page Reel & History Explorer state (right inside Section 2!)
@@ -167,15 +175,16 @@ export default function ReelAnalyticsPage() {
 
   // Load Top Monthly Fleet Overview
   const loadMonthly = useCallback(async () => {
-    const res = await fetch(`/api/reels?year=${year}&month=${month}`, {
-      cache: "no-store",
-    });
-    if (res.status === 401) {
-      window.location.href = "/login";
-      return;
+    const url = `/api/reels?year=${year}&month=${month}`;
+    const cached = getCachedJson<ReelsApiResponse>(url);
+    if (cached) setData(cached);
+    try {
+      setData(await fetchJsonCached<ReelsApiResponse>(url, { staleMs: 30_000 }));
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("401")) {
+        window.location.href = "/login";
+      }
     }
-    if (!res.ok) return;
-    setData(await res.json());
   }, [year, month]);
 
   useEffect(() => {
@@ -184,26 +193,30 @@ export default function ReelAnalyticsPage() {
 
   // Load Inline Page & History Explorer
   const loadExplorer = useCallback(async () => {
-    setExplorerLoading(true);
+    const qs = new URLSearchParams({ scope: "history" });
+    if (explorerPageId) qs.set("explorerPageId", explorerPageId);
+    if (explorerMode === "monthly") {
+      if (explorerYear) qs.set("explorerYear", explorerYear);
+      if (explorerMonth) qs.set("explorerMonth", explorerMonth);
+    } else {
+      // Full History mode: optional year filter, all months
+      if (explorerYear) qs.set("explorerYear", explorerYear);
+    }
+    const url = `/api/reels?${qs.toString()}`;
+    const cached = getCachedJson<ExplorerApiResponse>(url);
+    if (cached) {
+      setExplorerData(cached);
+    } else {
+      setExplorerLoading(true);
+    }
     try {
-      const qs = new URLSearchParams({ scope: "history" });
-      if (explorerPageId) qs.set("explorerPageId", explorerPageId);
-      if (explorerMode === "monthly") {
-        if (explorerYear) qs.set("explorerYear", explorerYear);
-        if (explorerMonth) qs.set("explorerMonth", explorerMonth);
-      } else {
-        // Full History mode: optional year filter, all months
-        if (explorerYear) qs.set("explorerYear", explorerYear);
-      }
-      const res = await fetch(`/api/reels?${qs.toString()}`, {
-        cache: "no-store",
-      });
-      if (res.status === 401) {
+      setExplorerData(
+        await fetchJsonCached<ExplorerApiResponse>(url, { staleMs: 30_000 })
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("401")) {
         window.location.href = "/login";
-        return;
       }
-      if (!res.ok) return;
-      setExplorerData(await res.json());
     } finally {
       setExplorerLoading(false);
     }

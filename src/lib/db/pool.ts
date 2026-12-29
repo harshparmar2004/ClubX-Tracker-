@@ -25,8 +25,8 @@ export function getPool(): Pool {
     const connectionString = process.env.DATABASE_URL!.trim();
     const pool = new Pool({
       connectionString,
-      max: 10,
-      idleTimeoutMillis: 20_000,
+      max: 15,
+      idleTimeoutMillis: 60_000,
       connectionTimeoutMillis: 15_000,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10_000,

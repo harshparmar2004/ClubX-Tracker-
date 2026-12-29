@@ -6,6 +6,11 @@ dotenv.config({ path: ".env.local" });
 dotenv.config();
 
 import {
+  cachedQuery,
+  clearAllServerCache,
+  invalidateCachePrefixes,
+} from "../src/lib/cache/memory-cache";
+import {
   computeTokenFingerprint,
   decryptSecret,
   encryptSecret,
@@ -615,4 +620,39 @@ assert.ok(renderYaml.includes("DATABASE_URL_UNPOOLED"), "render.yaml must includ
 assert.ok(renderYaml.includes("ADMIN_BOOTSTRAP_PASSWORD"), "render.yaml must support ADMIN_BOOTSTRAP_PASSWORD");
 assert.ok(renderYaml.includes("healthCheckPath: /api/health"), "render.yaml must configure /api/health");
 
-console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10 PM cutoff, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, SQL migrations + RLS + Render blueprint checks, NULL preservation).");
+// 18. Server-side in-memory TTL cache: hit, singleflight coalescing & instant write invalidation
+async function verifyMemoryCache() {
+  clearAllServerCache();
+  let calls = 0;
+  const loader = async () => {
+    calls++;
+    await new Promise((r) => setTimeout(r, 15));
+    return { v: calls };
+  };
+  // Singleflight: 3 concurrent calls must trigger loader only ONCE
+  const [a, b, c] = await Promise.all([
+    cachedQuery("test:key", 5_000, loader),
+    cachedQuery("test:key", 5_000, loader),
+    cachedQuery("test:key", 5_000, loader),
+  ]);
+  assert.equal(calls, 1, "Singleflight must coalesce concurrent misses");
+  assert.equal(a.v, 1);
+  assert.equal(b.v, 1);
+  assert.equal(c.v, 1);
+
+  // Warm hit: must return cached value without calling loader
+  const warm = await cachedQuery("test:key", 5_000, loader);
+  assert.equal(calls, 1);
+  assert.equal(warm.v, 1);
+
+  // Instant write invalidation: next call must reload fresh value
+  invalidateCachePrefixes("test:");
+  const fresh = await cachedQuery("test:key", 5_000, loader);
+  assert.equal(calls, 2);
+  assert.equal(fresh.v, 2);
+  clearAllServerCache();
+}
+
+verifyMemoryCache().then(() => {
+  console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10 PM cutoff, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, SQL migrations + RLS + Render blueprint checks, server TTL/singleflight cache, NULL preservation).");
+});

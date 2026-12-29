@@ -24,6 +24,10 @@ import {
 } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
 import { DailyStatusChip } from "@/components/ui/StatusChip";
+import {
+  fetchJsonCached,
+  getCachedJson,
+} from "@/lib/cache/client-cache";
 import type { DailyRecord, DailyStatus, Story } from "@/lib/db/types";
 import {
   formatCompact,
@@ -120,8 +124,11 @@ export default function HistoryPage() {
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [pagePickerOpen, setPagePickerOpen] = useState(false);
   const [statusPickerOpen, setStatusPickerOpen] = useState(false);
-  const [data, setData] = useState<HistoryApiResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialHist = getCachedJson<HistoryApiResponse>(
+    `/api/history?year=${now.getFullYear()}&month=${now.getMonth() + 1}`
+  );
+  const [data, setData] = useState<HistoryApiResponse | null>(initialHist);
+  const [loading, setLoading] = useState(!initialHist);
 
   const pickerRef = useRef<HTMLDivElement>(null);
   const statusPickerRef = useRef<HTMLDivElement>(null);
@@ -198,17 +205,29 @@ export default function HistoryPage() {
   } | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    const qs = new URLSearchParams({
+      year: String(year),
+      month: String(month),
+    });
+    if (selectedPageIds.length > 0) qs.set("pageIds", selectedPageIds.join(","));
+    if (statusFilter) qs.set("status", statusFilter);
+    const url = `/api/history?${qs.toString()}`;
+    const cached = getCachedJson<HistoryApiResponse>(url);
+    if (cached) {
+      setData(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
-      const qs = new URLSearchParams({
-        year: String(year),
-        month: String(month),
+      const json = await fetchJsonCached<HistoryApiResponse>(url, {
+        staleMs: 30_000,
       });
-      if (selectedPageIds.length > 0) qs.set("pageIds", selectedPageIds.join(","));
-      if (statusFilter) qs.set("status", statusFilter);
-
-      const res = await fetch(`/api/history?${qs.toString()}`);
-      setData(await res.json());
+      setData(json);
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("401")) {
+        window.location.href = "/login";
+      }
     } finally {
       setLoading(false);
     }

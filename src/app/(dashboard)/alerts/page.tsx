@@ -22,6 +22,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
+import {
+  fetchJsonCached,
+  getCachedJson,
+  invalidateClientCache,
+} from "@/lib/cache/client-cache";
 import type { AlertType } from "@/lib/db/types";
 import { formatDateShort, formatRelativeTime } from "@/lib/format";
 
@@ -124,22 +129,32 @@ function cleanAlertDetails(row: AlertRow): string {
 }
 
 export default function AlertsPage() {
-  const [alerts, setAlerts] = useState<AlertRow[] | null>(null);
-  const [pages, setPages] = useState<PageOption[]>([]);
-  const [summary, setSummary] = useState<AlertsSummary>({
-    openTotal: 0,
-    resolvedTotal: 0,
-    allTotal: 0,
-    affectedPagesOpen: 0,
-    totalPages: 15,
-    byTypeOpen: {
-      missed_day: 0,
-      token_expiring: 0,
-      token_failed: 0,
-      sync_failed: 0,
-    },
-  });
-  const [isAdmin, setIsAdmin] = useState(false);
+  const initialAlerts = getCachedJson<{
+    alerts?: AlertRow[];
+    pages?: PageOption[];
+    summary?: AlertsSummary;
+    isAdmin?: boolean;
+  }>("/api/alerts?status=open");
+  const [alerts, setAlerts] = useState<AlertRow[] | null>(
+    initialAlerts?.alerts ?? null
+  );
+  const [pages, setPages] = useState<PageOption[]>(initialAlerts?.pages ?? []);
+  const [summary, setSummary] = useState<AlertsSummary>(
+    initialAlerts?.summary ?? {
+      openTotal: 0,
+      resolvedTotal: 0,
+      allTotal: 0,
+      affectedPagesOpen: 0,
+      totalPages: 15,
+      byTypeOpen: {
+        missed_day: 0,
+        token_expiring: 0,
+        token_failed: 0,
+        sync_failed: 0,
+      },
+    }
+  );
+  const [isAdmin, setIsAdmin] = useState(Boolean(initialAlerts?.isAdmin));
 
   // Filters & sorting
   const [statusFilter, setStatusFilter] = useState<StatusTab>("open");
@@ -161,13 +176,32 @@ export default function AlertsPage() {
 
   const load = useCallback(
     async (isManualRefresh = false) => {
-      if (isManualRefresh) setRefreshing(true);
+      const params = new URLSearchParams({ status: statusFilter });
+      const url = `/api/alerts?${params.toString()}`;
+      if (isManualRefresh) {
+        setRefreshing(true);
+        invalidateClientCache("/api/alerts");
+      } else {
+        const cached = getCachedJson<{
+          alerts?: AlertRow[];
+          pages?: PageOption[];
+          summary?: AlertsSummary;
+          isAdmin?: boolean;
+        }>(url);
+        if (cached) {
+          setAlerts(cached.alerts || []);
+          setPages(cached.pages || []);
+          if (cached.summary) setSummary(cached.summary);
+          setIsAdmin(Boolean(cached.isAdmin));
+        }
+      }
       try {
-        const params = new URLSearchParams({ status: statusFilter });
-        const res = await fetch(`/api/alerts?${params.toString()}`, {
-          cache: "no-store",
-        });
-        const data = await res.json();
+        const data = await fetchJsonCached<{
+          alerts?: AlertRow[];
+          pages?: PageOption[];
+          summary?: AlertsSummary;
+          isAdmin?: boolean;
+        }>(url, { force: isManualRefresh, staleMs: 20_000 });
         setAlerts(data.alerts || []);
         setPages(data.pages || []);
         if (data.summary) setSummary(data.summary);

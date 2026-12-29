@@ -36,6 +36,10 @@ import { YoyComparisonPanel } from "@/components/monthly/YoyComparisonPanel";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
 import type { AccountType, PageStatus } from "@/lib/db/types";
+import {
+  fetchJsonCached,
+  getCachedJson,
+} from "@/lib/cache/client-cache";
 import { formatCompact, formatNumber, formatPct } from "@/lib/format";
 import { formatPostsCarouselsSummary } from "@/lib/metrics/media";
 
@@ -182,8 +186,11 @@ export default function MonthlyViewsPage() {
   const [viewMode, setViewMode] = useState<"monthly" | "yoy">("monthly");
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
-  const [data, setData] = useState<MonthlyViewsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialMonthly = getCachedJson<MonthlyViewsResponse>(
+    `/api/monthly-views?year=${now.getFullYear()}&month=${now.getMonth() + 1}`
+  );
+  const [data, setData] = useState<MonthlyViewsResponse | null>(initialMonthly);
+  const [loading, setLoading] = useState(!initialMonthly);
 
   const [tierFilter, setTierFilter] = useState<PageClassification | "all">("all");
   const [ownerFilter, setOwnerFilter] = useState("");
@@ -198,19 +205,22 @@ export default function MonthlyViewsPage() {
   };
 
   useEffect(() => {
-    setLoading(true);
-    fetch(`/api/monthly-views?year=${year}&month=${month}`, {
-      cache: "no-store",
-    })
-      .then((r) => {
-        if (r.status === 401) {
-          window.location.href = "/login";
-          return null;
-        }
-        return r.ok ? r.json() : null;
-      })
+    const url = `/api/monthly-views?year=${year}&month=${month}`;
+    const cached = getCachedJson<MonthlyViewsResponse>(url);
+    if (cached && Array.isArray(cached.rows)) {
+      setData(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    fetchJsonCached<MonthlyViewsResponse>(url, { staleMs: 30_000 })
       .then((d) => {
         if (d && Array.isArray(d.rows)) setData(d);
+      })
+      .catch((err) => {
+        if (err instanceof Error && err.message.includes("401")) {
+          window.location.href = "/login";
+        }
       })
       .finally(() => setLoading(false));
   }, [year, month]);

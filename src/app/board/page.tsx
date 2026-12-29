@@ -38,6 +38,11 @@ import { MetricCard } from "@/components/ui/MetricCard";
 import { ModalDrawer } from "@/components/ui/ModalDrawer";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
+import {
+  fetchJsonCached,
+  getCachedJson,
+  invalidateClientCache,
+} from "@/lib/cache/client-cache";
 import type { ContentKind, DailyStatus } from "@/lib/db/types";
 import {
   extractReelShortCode,
@@ -534,18 +539,29 @@ function CompanyBoardContent() {
 
   const loadLive = useCallback(
     async (dateOverride?: string, silent = false) => {
-      if (silent) setLiveRefreshing(true);
-      else setLiveLoading(true);
+      const qs = dateOverride
+        ? `?date=${encodeURIComponent(dateOverride)}`
+        : "";
+      const url = `/api/public/board${qs}`;
+      if (silent) {
+        setLiveRefreshing(true);
+        invalidateClientCache("/api/public/board");
+      } else {
+        const cached = getCachedJson<PublicLiveBoardData>(url);
+        if (cached) {
+          setLiveData(cached);
+          setLiveLoading(false);
+          if (!dateOverride && !selectedDate) setSelectedDate(cached.dateKey);
+        } else {
+          setLiveLoading(true);
+        }
+      }
       setLiveError(null);
       try {
-        const qs = dateOverride
-          ? `?date=${encodeURIComponent(dateOverride)}`
-          : "";
-        const res = await fetch(`/api/public/board${qs}`, {
-          cache: "no-store",
+        const json = await fetchJsonCached<PublicLiveBoardData>(url, {
+          force: silent,
+          staleMs: 20_000,
         });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || "Unable to load live board");
         setLiveData(json);
         if (!dateOverride && !selectedDate) {
           setSelectedDate(json.dateKey);
@@ -562,26 +578,38 @@ function CompanyBoardContent() {
     [selectedDate]
   );
 
-  const loadHistory = useCallback(async (y: number, m: number) => {
-    setHistLoading(true);
-    setHistError(null);
-    try {
-      const res = await fetch(
-        `/api/public/board/history?year=${y}&month=${m}`,
-        { cache: "no-store" }
-      );
-      const json = await res.json();
-      if (!res.ok)
-        throw new Error(json.error || "Unable to load monthly history");
-      setHistData(json);
-    } catch (err) {
-      setHistError(
-        err instanceof Error ? err.message : "Failed to load monthly history"
-      );
-    } finally {
-      setHistLoading(false);
-    }
-  }, []);
+  const loadHistory = useCallback(
+    async (y: number, m: number, force = false) => {
+      const url = `/api/public/board/history?year=${y}&month=${m}`;
+      if (force) {
+        invalidateClientCache("/api/public/board/history");
+        setHistLoading(true);
+      } else {
+        const cached = getCachedJson<PublicHistoryData>(url);
+        if (cached) {
+          setHistData(cached);
+          setHistLoading(false);
+        } else {
+          setHistLoading(true);
+        }
+      }
+      setHistError(null);
+      try {
+        const json = await fetchJsonCached<PublicHistoryData>(url, {
+          force,
+          staleMs: 30_000,
+        });
+        setHistData(json);
+      } catch (err) {
+        setHistError(
+          err instanceof Error ? err.message : "Failed to load monthly history"
+        );
+      } finally {
+        setHistLoading(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     loadLive(selectedDate || undefined);
@@ -813,7 +841,7 @@ function CompanyBoardContent() {
               onClick={() =>
                 activeView === "live"
                   ? loadLive(selectedDate || undefined, true)
-                  : loadHistory(histYear, histMonth)
+                  : loadHistory(histYear, histMonth, true)
               }
               disabled={liveRefreshing || histLoading}
               title="Refresh board"

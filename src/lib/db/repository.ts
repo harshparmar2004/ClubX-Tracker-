@@ -2,6 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  cachedQuery,
+  clearAllServerCache,
+  invalidateCachePrefixes,
+} from "@/lib/cache/memory-cache";
+import {
   computeTokenFingerprint,
   decryptSecret,
   encryptSecret,
@@ -283,6 +288,39 @@ function normalizeNullableNum(val: unknown): number | null {
   return Number.isNaN(n) ? null : n;
 }
 
+const CACHE_TTL = {
+  config: 120_000,
+  profiles: 60_000,
+  pages: 60_000,
+  tracking: 45_000,
+  monthly: 120_000,
+  logs: 30_000,
+} as const;
+
+function makeFilterKey(
+  prefix: string,
+  filter?: Record<string, unknown>
+): string {
+  if (!filter) return `${prefix}:all`;
+  const parts: string[] = [];
+  for (const key of Object.keys(filter).sort()) {
+    const val = filter[key];
+    if (val === undefined || val === null) continue;
+    if (Array.isArray(val)) {
+      if (val.length === 0) continue;
+      const sorted = [...val].sort().join(",");
+      parts.push(
+        sorted.length > 160
+          ? `${key}=h:${crypto.createHash("sha1").update(sorted).digest("hex")}`
+          : `${key}=[${sorted}]`
+      );
+    } else {
+      parts.push(`${key}=${String(val)}`);
+    }
+  }
+  return parts.length ? `${prefix}:${parts.join("&")}` : `${prefix}:all`;
+}
+
 // =============================================================================
 // APP CONFIG
 // =============================================================================
@@ -293,38 +331,43 @@ export async function getAppConfigPublic(
   if (useLocalDemoStore()) {
     return toAppConfigPublic(loadDemoStore().appConfig);
   }
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    if (ctx.role === "admin" || ctx.role === "system") {
-      const res = await client.query("SELECT * FROM app_config WHERE id = 1");
+  const cacheKey = `config:public:${ctx.role === "viewer" ? "viewer" : "admin"}`;
+  return cachedQuery(cacheKey, CACHE_TTL.config, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      if (ctx.role === "admin" || ctx.role === "system") {
+        const res = await client.query("SELECT * FROM app_config WHERE id = 1");
+        const row = res.rows[0];
+        if (!row) throw new Error("app_config row missing");
+        return toAppConfigPublic({
+          ...row,
+          updated_at: normalizeIso(row.updated_at),
+        });
+      }
+      const res = await client.query("SELECT * FROM get_app_config_safe()");
       const row = res.rows[0];
       if (!row) throw new Error("app_config row missing");
-      return toAppConfigPublic({
-        ...row,
+      return {
+        id: row.id,
+        meta_app_id: row.meta_app_id,
+        has_meta_app_secret: Boolean(row.has_meta_app_secret),
+        masked_meta_app_secret: row.has_meta_app_secret
+          ? "••••••••••••••••"
+          : "",
+        redirect_uri: row.redirect_uri,
+        timezone: row.timezone,
+        daily_cutoff_hour: Number(row.daily_cutoff_hour ?? 22),
+        manager_review_time: row.manager_review_time || "22:30",
+        day_grace_hours: Number(row.day_grace_hours),
+        month_start_day: Number(row.month_start_day),
+        default_story_min: Number(row.default_story_min),
+        default_reel_min: Number(row.default_reel_min),
+        default_post_min: Number(row.default_post_min ?? 0),
+        sync_frequency_minutes: Number(row.sync_frequency_minutes),
+        alert_rules: row.alert_rules,
         updated_at: normalizeIso(row.updated_at),
-      });
-    }
-    const res = await client.query("SELECT * FROM get_app_config_safe()");
-    const row = res.rows[0];
-    if (!row) throw new Error("app_config row missing");
-    return {
-      id: row.id,
-      meta_app_id: row.meta_app_id,
-      has_meta_app_secret: Boolean(row.has_meta_app_secret),
-      masked_meta_app_secret: row.has_meta_app_secret ? "••••••••••••••••" : "",
-      redirect_uri: row.redirect_uri,
-      timezone: row.timezone,
-      daily_cutoff_hour: Number(row.daily_cutoff_hour ?? 22),
-      manager_review_time: row.manager_review_time || "22:30",
-      day_grace_hours: Number(row.day_grace_hours),
-      month_start_day: Number(row.month_start_day),
-      default_story_min: Number(row.default_story_min),
-      default_reel_min: Number(row.default_reel_min),
-      default_post_min: Number(row.default_post_min ?? 0),
-      sync_frequency_minutes: Number(row.sync_frequency_minutes),
-      alert_rules: row.alert_rules,
-      updated_at: normalizeIso(row.updated_at),
-    };
-  });
+      };
+    })
+  );
 }
 
 /** Server-only helper returning decrypted Meta App Secret (admin/system only). */
@@ -463,6 +506,7 @@ export async function updateAppConfig(
     }
     const res = await client.query("SELECT * FROM app_config WHERE id = 1");
     const row = res.rows[0];
+    invalidateCachePrefixes("config:");
     return toAppConfigPublic({
       ...row,
       updated_at: normalizeIso(row.updated_at),
@@ -480,31 +524,35 @@ export async function listPagesSafe(ctx: AccessContext): Promise<PageSafe[]> {
       .pages.map(toPageSafe)
       .sort((a, b) => a.city_name.localeCompare(b.city_name));
   }
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const res = await client.query("SELECT * FROM get_pages_safe()");
-    return res.rows.map((r) => ({
-      id: r.id,
-      city_name: r.city_name,
-      owner_label: r.owner_label ?? "",
-      ig_user_id: r.ig_user_id,
-      username: r.username,
-      account_type: r.account_type,
-      is_connected: Boolean(r.is_connected),
-      token_kind: (r.token_kind as TokenKind | null) ?? null,
-      token_fingerprint: r.token_fingerprint ? String(r.token_fingerprint) : null,
-      token_issued_at: normalizeNullableIso(r.token_issued_at),
-      token_expires_at: normalizeNullableIso(r.token_expires_at),
-      status: r.status,
-      last_sync_at: normalizeNullableIso(r.last_sync_at),
-      last_error: r.last_error,
-      story_min: normalizeNullableNum(r.story_min),
-      reel_min: normalizeNullableNum(r.reel_min),
-      post_min: normalizeNullableNum(r.post_min),
-      monthly_views_target: normalizeNullableNum(r.monthly_views_target),
-      created_at: normalizeIso(r.created_at),
-      updated_at: normalizeIso(r.updated_at),
-    }));
-  });
+  return cachedQuery("pages:safe", CACHE_TTL.pages, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const res = await client.query("SELECT * FROM get_pages_safe()");
+      return res.rows.map((r) => ({
+        id: r.id,
+        city_name: r.city_name,
+        owner_label: r.owner_label ?? "",
+        ig_user_id: r.ig_user_id,
+        username: r.username,
+        account_type: r.account_type,
+        is_connected: Boolean(r.is_connected),
+        token_kind: (r.token_kind as TokenKind | null) ?? null,
+        token_fingerprint: r.token_fingerprint
+          ? String(r.token_fingerprint)
+          : null,
+        token_issued_at: normalizeNullableIso(r.token_issued_at),
+        token_expires_at: normalizeNullableIso(r.token_expires_at),
+        status: r.status,
+        last_sync_at: normalizeNullableIso(r.last_sync_at),
+        last_error: r.last_error,
+        story_min: normalizeNullableNum(r.story_min),
+        reel_min: normalizeNullableNum(r.reel_min),
+        post_min: normalizeNullableNum(r.post_min),
+        monthly_views_target: normalizeNullableNum(r.monthly_views_target),
+        created_at: normalizeIso(r.created_at),
+        updated_at: normalizeIso(r.updated_at),
+      }));
+    })
+  );
 }
 
 export async function getPageSafeById(
@@ -740,6 +788,7 @@ export async function createOrUpsertPage(
         vals
       );
       if (!res.rows[0]) throw new Error("Page not found");
+      invalidateCachePrefixes("pages:");
       return mapPgPageToSafe(res.rows[0]);
     }
 
@@ -769,6 +818,7 @@ export async function createOrUpsertPage(
         input.monthly_views_target ?? null,
       ]
     );
+    invalidateCachePrefixes("pages:");
     return mapPgPageToSafe(res.rows[0]);
   });
 }
@@ -914,6 +964,7 @@ export async function updatePageFields(
       vals
     );
     if (!res.rows[0]) throw new Error("Page not found");
+    invalidateCachePrefixes("pages:");
     return mapPgPageToSafe(res.rows[0]);
   });
 }
@@ -950,6 +1001,7 @@ export async function deletePage(
   await withRlsClient(ctx.role, ctx.userId, async (client) => {
     await client.query("DELETE FROM pages WHERE id = $1", [pageId]);
   });
+  clearAllServerCache();
 }
 
 // =============================================================================
@@ -990,8 +1042,8 @@ export async function upsertStories(
     return inserted;
   }
 
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    let inserted = 0;
+  const inserted = await withRlsClient(ctx.role, ctx.userId, async (client) => {
+    let count = 0;
     for (const item of items) {
       const res = await client.query(
         `INSERT INTO stories (id, page_id, posted_at, permalink)
@@ -999,10 +1051,12 @@ export async function upsertStories(
          ON CONFLICT (id) DO NOTHING`,
         [item.id, item.page_id, item.posted_at, item.permalink]
       );
-      inserted += res.rowCount ?? 0;
+      count += res.rowCount ?? 0;
     }
-    return inserted;
+    return count;
   });
+  if (inserted > 0) invalidateCachePrefixes("stories:");
+  return inserted;
 }
 
 export async function upsertMediaItems(
@@ -1048,7 +1102,7 @@ export async function upsertMediaItems(
     return inserted;
   }
 
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
+  const updated = await withRlsClient(ctx.role, ctx.userId, async (client) => {
     let count = 0;
     for (const item of items) {
       const res = await client.query(
@@ -1073,6 +1127,8 @@ export async function upsertMediaItems(
     }
     return count;
   });
+  if (updated > 0) invalidateCachePrefixes("media:");
+  return updated;
 }
 
 export async function insertMediaSnapshot(
@@ -1160,6 +1216,7 @@ export async function insertMediaSnapshot(
       snap.saved,
     ]);
     const r = res.rows[0];
+    invalidateCachePrefixes("media_snaps:");
     return {
       id: Number(r.id),
       media_id: r.media_id,
@@ -1187,35 +1244,38 @@ export async function listStories(
       return true;
     });
   }
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const conds: string[] = [];
-    const vals: unknown[] = [];
-    let i = 1;
-    if (filter?.pageId) {
-      conds.push(`page_id = $${i++}`);
-      vals.push(filter.pageId);
-    }
-    if (filter?.sinceIso) {
-      conds.push(`posted_at >= $${i++}`);
-      vals.push(filter.sinceIso);
-    }
-    if (filter?.untilIso) {
-      conds.push(`posted_at < $${i++}`);
-      vals.push(filter.untilIso);
-    }
-    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-    const res = await client.query(
-      `SELECT id, page_id, posted_at, permalink, first_seen_at FROM stories ${where} ORDER BY posted_at DESC`,
-      vals
-    );
-    return res.rows.map((r) => ({
-      id: r.id,
-      page_id: r.page_id,
-      posted_at: normalizeIso(r.posted_at),
-      permalink: r.permalink,
-      first_seen_at: normalizeIso(r.first_seen_at),
-    }));
-  });
+  const cacheKey = makeFilterKey("stories", filter);
+  return cachedQuery(cacheKey, CACHE_TTL.tracking, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const conds: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (filter?.pageId) {
+        conds.push(`page_id = $${i++}`);
+        vals.push(filter.pageId);
+      }
+      if (filter?.sinceIso) {
+        conds.push(`posted_at >= $${i++}`);
+        vals.push(filter.sinceIso);
+      }
+      if (filter?.untilIso) {
+        conds.push(`posted_at < $${i++}`);
+        vals.push(filter.untilIso);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      const res = await client.query(
+        `SELECT id, page_id, posted_at, permalink, first_seen_at FROM stories ${where} ORDER BY posted_at DESC`,
+        vals
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        page_id: r.page_id,
+        posted_at: normalizeIso(r.posted_at),
+        permalink: r.permalink,
+        first_seen_at: normalizeIso(r.first_seen_at),
+      }));
+    })
+  );
 }
 
 export async function listMedia(
@@ -1237,42 +1297,45 @@ export async function listMedia(
       return true;
     });
   }
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const conds: string[] = [];
-    const vals: unknown[] = [];
-    let i = 1;
-    if (filter?.pageId) {
-      conds.push(`page_id = $${i++}`);
-      vals.push(filter.pageId);
-    }
-    if (filter?.productType) {
-      conds.push(`media_product_type = $${i++}`);
-      vals.push(filter.productType);
-    }
-    if (filter?.sinceIso) {
-      conds.push(`posted_at >= $${i++}`);
-      vals.push(filter.sinceIso);
-    }
-    if (filter?.untilIso) {
-      conds.push(`posted_at < $${i++}`);
-      vals.push(filter.untilIso);
-    }
-    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-    const res = await client.query(
-      `SELECT id, page_id, media_product_type, media_type, posted_at, permalink, caption, first_seen_at FROM media ${where} ORDER BY posted_at DESC`,
-      vals
-    );
-    return res.rows.map((r) => ({
-      id: r.id,
-      page_id: r.page_id,
-      media_product_type: r.media_product_type,
-      media_type: r.media_type ?? null,
-      posted_at: normalizeIso(r.posted_at),
-      permalink: r.permalink,
-      caption: r.caption,
-      first_seen_at: normalizeIso(r.first_seen_at),
-    }));
-  });
+  const cacheKey = makeFilterKey("media", filter);
+  return cachedQuery(cacheKey, CACHE_TTL.tracking, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const conds: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (filter?.pageId) {
+        conds.push(`page_id = $${i++}`);
+        vals.push(filter.pageId);
+      }
+      if (filter?.productType) {
+        conds.push(`media_product_type = $${i++}`);
+        vals.push(filter.productType);
+      }
+      if (filter?.sinceIso) {
+        conds.push(`posted_at >= $${i++}`);
+        vals.push(filter.sinceIso);
+      }
+      if (filter?.untilIso) {
+        conds.push(`posted_at < $${i++}`);
+        vals.push(filter.untilIso);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      const res = await client.query(
+        `SELECT id, page_id, media_product_type, media_type, posted_at, permalink, caption, first_seen_at FROM media ${where} ORDER BY posted_at DESC`,
+        vals
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        page_id: r.page_id,
+        media_product_type: r.media_product_type,
+        media_type: r.media_type ?? null,
+        posted_at: normalizeIso(r.posted_at),
+        permalink: r.permalink,
+        caption: r.caption,
+        first_seen_at: normalizeIso(r.first_seen_at),
+      }));
+    })
+  );
 }
 
 export async function listMediaSnapshots(
@@ -1287,37 +1350,40 @@ export async function listMediaSnapshots(
       return true;
     });
   }
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const conds: string[] = [];
-    const vals: unknown[] = [];
-    let i = 1;
-    if (filter?.mediaIds && filter.mediaIds.length > 0) {
-      conds.push(`media_id = ANY($${i++})`);
-      vals.push(filter.mediaIds);
-    }
-    if (filter?.sinceIso) {
-      conds.push(`captured_at >= $${i++}`);
-      vals.push(filter.sinceIso);
-    }
-    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-    const res = await client.query(
-      `SELECT id, media_id, captured_at, snapshot_bucket, views, reach, likes, comments, shares, saved
-       FROM media_snapshots ${where} ORDER BY captured_at ASC`,
-      vals
-    );
-    return res.rows.map((r) => ({
-      id: Number(r.id),
-      media_id: r.media_id,
-      captured_at: normalizeIso(r.captured_at),
-      snapshot_bucket: r.snapshot_bucket ?? null,
-      views: normalizeNullableNum(r.views),
-      reach: normalizeNullableNum(r.reach),
-      likes: normalizeNullableNum(r.likes),
-      comments: normalizeNullableNum(r.comments),
-      shares: normalizeNullableNum(r.shares),
-      saved: normalizeNullableNum(r.saved),
-    }));
-  });
+  const cacheKey = makeFilterKey("media_snaps", filter);
+  return cachedQuery(cacheKey, CACHE_TTL.tracking, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const conds: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (filter?.mediaIds && filter.mediaIds.length > 0) {
+        conds.push(`media_id = ANY($${i++})`);
+        vals.push(filter.mediaIds);
+      }
+      if (filter?.sinceIso) {
+        conds.push(`captured_at >= $${i++}`);
+        vals.push(filter.sinceIso);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      const res = await client.query(
+        `SELECT id, media_id, captured_at, snapshot_bucket, views, reach, likes, comments, shares, saved
+         FROM media_snapshots ${where} ORDER BY captured_at ASC`,
+        vals
+      );
+      return res.rows.map((r) => ({
+        id: Number(r.id),
+        media_id: r.media_id,
+        captured_at: normalizeIso(r.captured_at),
+        snapshot_bucket: r.snapshot_bucket ?? null,
+        views: normalizeNullableNum(r.views),
+        reach: normalizeNullableNum(r.reach),
+        likes: normalizeNullableNum(r.likes),
+        comments: normalizeNullableNum(r.comments),
+        shares: normalizeNullableNum(r.shares),
+        saved: normalizeNullableNum(r.saved),
+      }));
+    })
+  );
 }
 
 // =============================================================================
@@ -1357,6 +1423,7 @@ export async function insertFollowerSnapshot(
       [snap.page_id, capturedAt, snap.followers_count]
     );
     const r = res.rows[0];
+    invalidateCachePrefixes("follower_snaps:");
     return {
       id: Number(r.id),
       page_id: r.page_id,
@@ -1383,31 +1450,34 @@ export async function listFollowerSnapshots(
       );
   }
 
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const conds: string[] = [];
-    const vals: unknown[] = [];
-    let i = 1;
-    if (filter?.pageId) {
-      conds.push(`page_id = $${i++}`);
-      vals.push(filter.pageId);
-    }
-    if (filter?.sinceIso) {
-      conds.push(`captured_at >= $${i++}`);
-      vals.push(filter.sinceIso);
-    }
-    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-    const res = await client.query(
-      `SELECT id, page_id, captured_at, followers_count
-       FROM follower_snapshots ${where} ORDER BY captured_at ASC`,
-      vals
-    );
-    return res.rows.map((r) => ({
-      id: Number(r.id),
-      page_id: r.page_id,
-      captured_at: normalizeIso(r.captured_at),
-      followers_count: normalizeNullableNum(r.followers_count),
-    }));
-  });
+  const cacheKey = makeFilterKey("follower_snaps", filter);
+  return cachedQuery(cacheKey, CACHE_TTL.pages, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const conds: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (filter?.pageId) {
+        conds.push(`page_id = $${i++}`);
+        vals.push(filter.pageId);
+      }
+      if (filter?.sinceIso) {
+        conds.push(`captured_at >= $${i++}`);
+        vals.push(filter.sinceIso);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      const res = await client.query(
+        `SELECT id, page_id, captured_at, followers_count
+         FROM follower_snapshots ${where} ORDER BY captured_at ASC`,
+        vals
+      );
+      return res.rows.map((r) => ({
+        id: Number(r.id),
+        page_id: r.page_id,
+        captured_at: normalizeIso(r.captured_at),
+        followers_count: normalizeNullableNum(r.followers_count),
+      }));
+    })
+  );
 }
 
 // =============================================================================
@@ -1438,52 +1508,55 @@ export async function listDailyRecords(
       .sort((a, b) => b.date.localeCompare(a.date));
   }
 
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const conds: string[] = [];
-    const vals: unknown[] = [];
-    let i = 1;
-    if (filter?.pageId) {
-      conds.push(`page_id = $${i++}`);
-      vals.push(filter.pageId);
-    }
-    if (filter?.pageIds?.length) {
-      conds.push(`page_id = ANY($${i++})`);
-      vals.push(filter.pageIds);
-    }
-    if (filter?.startDate) {
-      conds.push(`date >= $${i++}`);
-      vals.push(filter.startDate);
-    }
-    if (filter?.endDate) {
-      conds.push(`date <= $${i++}`);
-      vals.push(filter.endDate);
-    }
-    if (filter?.status) {
-      conds.push(`status = $${i++}`);
-      vals.push(filter.status);
-    }
-    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-    const res = await client.query(
-      `SELECT * FROM daily_records ${where} ORDER BY date DESC`,
-      vals
-    );
-    return res.rows.map((r) => ({
-      id: r.id,
-      page_id: r.page_id,
-      date: normalizePgDate(r.date),
-      stories_count: Number(r.stories_count),
-      reels_count: Number(r.reels_count),
-      story_min: Number(r.story_min),
-      reel_min: Number(r.reel_min),
-      reel_views_that_day: normalizeNullableNum(r.reel_views_that_day),
-      status: r.status,
-      story_ids: r.story_ids ?? [],
-      reel_ids: r.reel_ids ?? [],
-      locked_at: normalizeNullableIso(r.locked_at),
-      created_at: normalizeIso(r.created_at),
-      updated_at: normalizeIso(r.updated_at),
-    }));
-  });
+  const cacheKey = makeFilterKey("daily_records", filter);
+  return cachedQuery(cacheKey, CACHE_TTL.tracking, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const conds: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (filter?.pageId) {
+        conds.push(`page_id = $${i++}`);
+        vals.push(filter.pageId);
+      }
+      if (filter?.pageIds?.length) {
+        conds.push(`page_id = ANY($${i++})`);
+        vals.push(filter.pageIds);
+      }
+      if (filter?.startDate) {
+        conds.push(`date >= $${i++}`);
+        vals.push(filter.startDate);
+      }
+      if (filter?.endDate) {
+        conds.push(`date <= $${i++}`);
+        vals.push(filter.endDate);
+      }
+      if (filter?.status) {
+        conds.push(`status = $${i++}`);
+        vals.push(filter.status);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      const res = await client.query(
+        `SELECT * FROM daily_records ${where} ORDER BY date DESC`,
+        vals
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        page_id: r.page_id,
+        date: normalizePgDate(r.date),
+        stories_count: Number(r.stories_count),
+        reels_count: Number(r.reels_count),
+        story_min: Number(r.story_min),
+        reel_min: Number(r.reel_min),
+        reel_views_that_day: normalizeNullableNum(r.reel_views_that_day),
+        status: r.status,
+        story_ids: r.story_ids ?? [],
+        reel_ids: r.reel_ids ?? [],
+        locked_at: normalizeNullableIso(r.locked_at),
+        created_at: normalizeIso(r.created_at),
+        updated_at: normalizeIso(r.updated_at),
+      }));
+    })
+  );
 }
 
 export async function saveDailyRecord(
@@ -1556,6 +1629,7 @@ export async function saveDailyRecord(
         ]
       );
       const r = res.rows[0];
+      invalidateCachePrefixes("daily_records:");
       return {
         id: r.id,
         page_id: r.page_id,
@@ -1604,56 +1678,59 @@ export async function listMonthlySnapshots(
       .sort((a, b) => a.year - b.year || a.month - b.month);
   }
 
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const conds: string[] = [];
-    const vals: unknown[] = [];
-    let i = 1;
-    if (filter?.pageId) {
-      conds.push(`page_id = $${i++}`);
-      vals.push(filter.pageId);
-    }
-    if (filter?.year !== undefined) {
-      conds.push(`year = $${i++}`);
-      vals.push(filter.year);
-    }
-    if (filter?.years && filter.years.length > 0) {
-      conds.push(`year = ANY($${i++})`);
-      vals.push(filter.years);
-    }
-    if (filter?.month !== undefined) {
-      conds.push(`month = $${i++}`);
-      vals.push(filter.month);
-    }
-    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-    const res = await client.query(
-      `SELECT * FROM monthly_snapshots ${where} ORDER BY year ASC, month ASC`,
-      vals
-    );
-    return res.rows.map((r) => ({
-      id: r.id,
-      page_id: r.page_id,
-      year: Number(r.year),
-      month: Number(r.month),
-      cycle_start: normalizePgDate(r.cycle_start),
-      cycle_end: normalizePgDate(r.cycle_end),
-      reels_published: Number(r.reels_published),
-      stories_published: Number(r.stories_published),
-      month_end_reel_views: normalizeNullableNum(r.month_end_reel_views),
-      month_end_views_gained: normalizeNullableNum(r.month_end_views_gained),
-      month_end_reach: normalizeNullableNum(r.month_end_reach),
-      followers_start: normalizeNullableNum(r.followers_start),
-      followers_end: normalizeNullableNum(r.followers_end),
-      followers_gained: normalizeNullableNum(r.followers_gained),
-      days_complete: Number(r.days_complete),
-      days_partial: Number(r.days_partial),
-      days_missed: Number(r.days_missed),
-      days_incomplete: Number(r.days_incomplete),
-      completion_pct: normalizeNullableNum(r.completion_pct),
-      locked_at: normalizeIso(r.locked_at),
-      created_at: normalizeIso(r.created_at),
-      updated_at: normalizeIso(r.updated_at),
-    }));
-  });
+  const cacheKey = makeFilterKey("monthly_snaps", filter);
+  return cachedQuery(cacheKey, CACHE_TTL.monthly, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const conds: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (filter?.pageId) {
+        conds.push(`page_id = $${i++}`);
+        vals.push(filter.pageId);
+      }
+      if (filter?.year !== undefined) {
+        conds.push(`year = $${i++}`);
+        vals.push(filter.year);
+      }
+      if (filter?.years && filter.years.length > 0) {
+        conds.push(`year = ANY($${i++})`);
+        vals.push(filter.years);
+      }
+      if (filter?.month !== undefined) {
+        conds.push(`month = $${i++}`);
+        vals.push(filter.month);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      const res = await client.query(
+        `SELECT * FROM monthly_snapshots ${where} ORDER BY year ASC, month ASC`,
+        vals
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        page_id: r.page_id,
+        year: Number(r.year),
+        month: Number(r.month),
+        cycle_start: normalizePgDate(r.cycle_start),
+        cycle_end: normalizePgDate(r.cycle_end),
+        reels_published: Number(r.reels_published),
+        stories_published: Number(r.stories_published),
+        month_end_reel_views: normalizeNullableNum(r.month_end_reel_views),
+        month_end_views_gained: normalizeNullableNum(r.month_end_views_gained),
+        month_end_reach: normalizeNullableNum(r.month_end_reach),
+        followers_start: normalizeNullableNum(r.followers_start),
+        followers_end: normalizeNullableNum(r.followers_end),
+        followers_gained: normalizeNullableNum(r.followers_gained),
+        days_complete: Number(r.days_complete),
+        days_partial: Number(r.days_partial),
+        days_missed: Number(r.days_missed),
+        days_incomplete: Number(r.days_incomplete),
+        completion_pct: normalizeNullableNum(r.completion_pct),
+        locked_at: normalizeIso(r.locked_at),
+        created_at: normalizeIso(r.created_at),
+        updated_at: normalizeIso(r.updated_at),
+      }));
+    })
+  );
 }
 
 export async function saveMonthlySnapshot(
@@ -1748,6 +1825,7 @@ export async function saveMonthlySnapshot(
         ]
       );
       const r = res.rows[0];
+      invalidateCachePrefixes("monthly_snaps:");
       return {
         id: r.id,
         page_id: r.page_id,
@@ -1810,6 +1888,7 @@ export async function insertSyncLog(
       ]
     );
     const r = res.rows[0];
+    invalidateCachePrefixes("sync_logs:");
     return {
       id: Number(r.id),
       page_id: r.page_id,
@@ -1839,35 +1918,38 @@ export async function listSyncLogs(
     );
     return filter?.limit ? logs.slice(0, filter.limit) : logs;
   }
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const conds: string[] = [];
-    const vals: unknown[] = [];
-    let i = 1;
-    if (filter?.pageId) {
-      conds.push(`page_id = $${i++}`);
-      vals.push(filter.pageId);
-    }
-    if (filter?.sinceIso) {
-      conds.push(`started_at >= $${i++}`);
-      vals.push(filter.sinceIso);
-    }
-    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-    const limitSql = filter?.limit ? `LIMIT ${Number(filter.limit)}` : "";
-    const res = await client.query(
-      `SELECT * FROM sync_logs ${where} ORDER BY started_at DESC ${limitSql}`,
-      vals
-    );
-    return res.rows.map((r) => ({
-      id: Number(r.id),
-      page_id: r.page_id,
-      job: r.job,
-      started_at: normalizeIso(r.started_at),
-      finished_at: normalizeIso(r.finished_at),
-      ok: Boolean(r.ok),
-      items_fetched: Number(r.items_fetched),
-      error: r.error,
-    }));
-  });
+  const cacheKey = makeFilterKey("sync_logs", filter);
+  return cachedQuery(cacheKey, CACHE_TTL.logs, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const conds: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (filter?.pageId) {
+        conds.push(`page_id = $${i++}`);
+        vals.push(filter.pageId);
+      }
+      if (filter?.sinceIso) {
+        conds.push(`started_at >= $${i++}`);
+        vals.push(filter.sinceIso);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      const limitSql = filter?.limit ? `LIMIT ${Number(filter.limit)}` : "";
+      const res = await client.query(
+        `SELECT * FROM sync_logs ${where} ORDER BY started_at DESC ${limitSql}`,
+        vals
+      );
+      return res.rows.map((r) => ({
+        id: Number(r.id),
+        page_id: r.page_id,
+        job: r.job,
+        started_at: normalizeIso(r.started_at),
+        finished_at: normalizeIso(r.finished_at),
+        ok: Boolean(r.ok),
+        items_fetched: Number(r.items_fetched),
+        error: r.error,
+      }));
+    })
+  );
 }
 
 export async function insertTokenLog(
@@ -1891,6 +1973,7 @@ export async function insertTokenLog(
       [log.page_id, log.action, at, safeDetail]
     );
     const r = res.rows[0];
+    invalidateCachePrefixes("token_logs:");
     return {
       id: Number(r.id),
       page_id: r.page_id,
@@ -1916,32 +1999,35 @@ export async function listTokenLogs(
     );
     return filter?.limit ? logs.slice(0, filter.limit) : logs;
   }
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const conds: string[] = [];
-    const vals: unknown[] = [];
-    let i = 1;
-    if (filter?.pageId) {
-      conds.push(`page_id = $${i++}`);
-      vals.push(filter.pageId);
-    }
-    if (filter?.sinceIso) {
-      conds.push(`at >= $${i++}`);
-      vals.push(filter.sinceIso);
-    }
-    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-    const limitSql = filter?.limit ? `LIMIT ${Number(filter.limit)}` : "";
-    const res = await client.query(
-      `SELECT * FROM token_logs ${where} ORDER BY at DESC ${limitSql}`,
-      vals
-    );
-    return res.rows.map((r) => ({
-      id: Number(r.id),
-      page_id: r.page_id,
-      action: r.action,
-      at: normalizeIso(r.at),
-      detail: r.detail,
-    }));
-  });
+  const cacheKey = makeFilterKey("token_logs", filter);
+  return cachedQuery(cacheKey, CACHE_TTL.logs, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const conds: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (filter?.pageId) {
+        conds.push(`page_id = $${i++}`);
+        vals.push(filter.pageId);
+      }
+      if (filter?.sinceIso) {
+        conds.push(`at >= $${i++}`);
+        vals.push(filter.sinceIso);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      const limitSql = filter?.limit ? `LIMIT ${Number(filter.limit)}` : "";
+      const res = await client.query(
+        `SELECT * FROM token_logs ${where} ORDER BY at DESC ${limitSql}`,
+        vals
+      );
+      return res.rows.map((r) => ({
+        id: Number(r.id),
+        page_id: r.page_id,
+        action: r.action,
+        at: normalizeIso(r.at),
+        detail: r.detail,
+      }));
+    })
+  );
 }
 
 export async function listAlerts(
@@ -1961,33 +2047,36 @@ export async function listAlerts(
           new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
       );
   }
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const conds: string[] = [];
-    const vals: unknown[] = [];
-    let i = 1;
-    if (filter?.unresolvedOnly) conds.push("resolved_at IS NULL");
-    if (filter?.type) {
-      conds.push(`type = $${i++}`);
-      vals.push(filter.type);
-    }
-    if (filter?.pageId) {
-      conds.push(`page_id = $${i++}`);
-      vals.push(filter.pageId);
-    }
-    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-    const res = await client.query(
-      `SELECT * FROM alerts ${where} ORDER BY created_at DESC`,
-      vals
-    );
-    return res.rows.map((r) => ({
-      id: r.id,
-      page_id: r.page_id,
-      type: r.type,
-      message: r.message,
-      created_at: normalizeIso(r.created_at),
-      resolved_at: normalizeNullableIso(r.resolved_at),
-    }));
-  });
+  const cacheKey = makeFilterKey("alerts", filter);
+  return cachedQuery(cacheKey, CACHE_TTL.logs, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const conds: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (filter?.unresolvedOnly) conds.push("resolved_at IS NULL");
+      if (filter?.type) {
+        conds.push(`type = $${i++}`);
+        vals.push(filter.type);
+      }
+      if (filter?.pageId) {
+        conds.push(`page_id = $${i++}`);
+        vals.push(filter.pageId);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      const res = await client.query(
+        `SELECT * FROM alerts ${where} ORDER BY created_at DESC`,
+        vals
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        page_id: r.page_id,
+        type: r.type,
+        message: r.message,
+        created_at: normalizeIso(r.created_at),
+        resolved_at: normalizeNullableIso(r.resolved_at),
+      }));
+    })
+  );
 }
 
 export async function raiseAlertIfEnabled(
@@ -2033,6 +2122,7 @@ export async function raiseAlertIfEnabled(
       [input.page_id, input.type, safeMessage]
     );
     const r = res.rows[0];
+    invalidateCachePrefixes("alerts:");
     return {
       id: r.id,
       page_id: r.page_id,
@@ -2066,6 +2156,7 @@ export async function resolveAlert(
     );
     if (!res.rows[0]) throw new Error("Alert not found");
     const r = res.rows[0];
+    invalidateCachePrefixes("alerts:");
     return {
       id: r.id,
       page_id: r.page_id,
@@ -2128,12 +2219,14 @@ export async function listProfiles(ctx: AccessContext): Promise<Profile[]> {
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
       .map(toSafeProfile);
   }
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const res = await client.query(
-      "SELECT * FROM profiles ORDER BY created_at ASC"
-    );
-    return res.rows.map(toSafeProfile);
-  });
+  return cachedQuery("profiles:list", CACHE_TTL.profiles, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const res = await client.query(
+        "SELECT * FROM profiles ORDER BY created_at ASC"
+      );
+      return res.rows.map(toSafeProfile);
+    })
+  );
 }
 
 /**
@@ -2152,14 +2245,16 @@ export async function getProfileAuthByEmail(
     return match ? toInternalProfile(match) : null;
   }
 
-  return withRlsClient("system", null, async (client) => {
-    const res = await client.query(
-      "SELECT * FROM profiles WHERE LOWER(email) = $1 LIMIT 1",
-      [emailLower]
-    );
-    if (!res.rows[0]) return null;
-    return toInternalProfile(res.rows[0]);
-  });
+  return cachedQuery(`profiles:email:${emailLower}`, CACHE_TTL.profiles, () =>
+    withRlsClient("system", null, async (client) => {
+      const res = await client.query(
+        "SELECT * FROM profiles WHERE LOWER(email) = $1 LIMIT 1",
+        [emailLower]
+      );
+      if (!res.rows[0]) return null;
+      return toInternalProfile(res.rows[0]);
+    })
+  );
 }
 
 /**
@@ -2242,6 +2337,7 @@ export async function setProfilePassword(
       [profileId, passwordHash, nextStatus]
     );
     if (!res.rows[0]) throw new Error("Super Admin profile not found.");
+    invalidateCachePrefixes("profiles:");
     return toSafeProfile(res.rows[0]);
   });
 }
@@ -2305,6 +2401,7 @@ export async function findOrCreateProfileForUser(params: {
          WHERE id = $3 RETURNING *`,
         [params.id, params.name, row.id]
       );
+      invalidateCachePrefixes("profiles:");
       return toSafeProfile(updated.rows[0]);
     }
 
@@ -2321,6 +2418,7 @@ export async function findOrCreateProfileForUser(params: {
        VALUES ($1, $2, $3, 'admin', 'active') RETURNING *`,
       [params.id, emailLower, params.name || emailLower.split("@")[0]]
     );
+    invalidateCachePrefixes("profiles:");
     return toSafeProfile(ins.rows[0]);
   });
 }
@@ -2388,6 +2486,7 @@ export async function inviteTeamMember(
         input.password_hash ?? null,
       ]
     );
+    invalidateCachePrefixes("profiles:");
     return toSafeProfile(res.rows[0]);
   });
 }
@@ -2413,6 +2512,7 @@ export async function updateProfileRole(
       [profileId, role]
     );
     if (!res.rows[0]) throw new Error("User not found");
+    invalidateCachePrefixes("profiles:");
     return toSafeProfile(res.rows[0]);
   });
 }
@@ -2446,6 +2546,7 @@ export async function removeProfile(
     }
     await client.query("DELETE FROM profiles WHERE id = $1", [profileId]);
   });
+  invalidateCachePrefixes("profiles:");
 }
 
 // =============================================================================
@@ -2515,6 +2616,7 @@ export async function recordAuditLog(
         ]
       );
       const r = res.rows[0];
+      invalidateCachePrefixes("audit_logs:");
       return {
         id: Number(r.id),
         actor_id: r.actor_id ?? null,
@@ -2554,30 +2656,33 @@ export async function listAuditLogs(
       .slice(0, limit);
   }
 
-  return withRlsClient(ctx.role, ctx.userId, async (client) => {
-    const conds: string[] = [];
-    const vals: unknown[] = [];
-    let i = 1;
-    if (filter?.action) {
-      conds.push(`action = $${i++}`);
-      vals.push(filter.action);
-    }
-    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-    const res = await client.query(
-      `SELECT * FROM audit_logs ${where} ORDER BY created_at DESC LIMIT ${limit}`,
-      vals
-    );
-    return res.rows.map((r) => ({
-      id: Number(r.id),
-      actor_id: r.actor_id ?? null,
-      actor_email: r.actor_email ?? null,
-      action: String(r.action),
-      target_type: r.target_type ?? null,
-      target_id: r.target_id ?? null,
-      summary: String(r.summary),
-      ip_address: r.ip_address ?? null,
-      ok: Boolean(r.ok),
-      created_at: normalizeIso(r.created_at),
-    }));
-  });
+  const cacheKey = makeFilterKey("audit_logs", { ...filter, limit });
+  return cachedQuery(cacheKey, CACHE_TTL.logs, () =>
+    withRlsClient(ctx.role, ctx.userId, async (client) => {
+      const conds: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (filter?.action) {
+        conds.push(`action = $${i++}`);
+        vals.push(filter.action);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      const res = await client.query(
+        `SELECT * FROM audit_logs ${where} ORDER BY created_at DESC LIMIT ${limit}`,
+        vals
+      );
+      return res.rows.map((r) => ({
+        id: Number(r.id),
+        actor_id: r.actor_id ?? null,
+        actor_email: r.actor_email ?? null,
+        action: String(r.action),
+        target_type: r.target_type ?? null,
+        target_id: r.target_id ?? null,
+        summary: String(r.summary),
+        ip_address: r.ip_address ?? null,
+        ok: Boolean(r.ok),
+        created_at: normalizeIso(r.created_at),
+      }));
+    })
+  );
 }

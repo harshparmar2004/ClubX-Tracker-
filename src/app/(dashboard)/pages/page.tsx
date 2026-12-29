@@ -37,6 +37,10 @@ import {
 } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
 import { PageStatusChip } from "@/components/ui/StatusChip";
+import {
+  fetchJsonCached,
+  getCachedJson,
+} from "@/lib/cache/client-cache";
 import type { ContentKind, DailyStatus, PageSafe, Story } from "@/lib/db/types";
 import {
   extractReelShortCode,
@@ -182,13 +186,32 @@ function rowRailClass(pct: number | null): string {
 }
 
 export default function WeeklyTrackingPage() {
-  const [endDate, setEndDate] = useState<string>("");
-  const [pages, setPages] = useState<PageRow[] | null>(null);
-  const [last7Dates, setLast7Dates] = useState<string[]>([]);
-  const [cycleLabel, setCycleLabel] = useState("");
-  const [todayKey, setTodayKey] = useState("");
-  const [isCurrentWeek, setIsCurrentWeek] = useState(true);
-  const [timezone, setTimezone] = useState("America/New_York");
+  const initialWeekly = getCachedJson<{
+    pages?: PageRow[];
+    last7Dates?: string[];
+    cycleLabel?: string;
+    todayKey?: string;
+    isCurrentWeek?: boolean;
+    timezone?: string;
+    endDateKey?: string;
+  }>("/api/pages");
+  const [endDate, setEndDate] = useState<string>(
+    initialWeekly?.endDateKey || ""
+  );
+  const [pages, setPages] = useState<PageRow[] | null>(
+    Array.isArray(initialWeekly?.pages) ? initialWeekly.pages : null
+  );
+  const [last7Dates, setLast7Dates] = useState<string[]>(
+    initialWeekly?.last7Dates || []
+  );
+  const [cycleLabel, setCycleLabel] = useState(initialWeekly?.cycleLabel || "");
+  const [todayKey, setTodayKey] = useState(initialWeekly?.todayKey || "");
+  const [isCurrentWeek, setIsCurrentWeek] = useState(
+    initialWeekly?.isCurrentWeek ?? true
+  );
+  const [timezone, setTimezone] = useState(
+    initialWeekly?.timezone || "Asia/Kolkata"
+  );
 
   const [viewMode, setViewMode] = useState<"matrix" | "grid">("matrix");
   const [copiedBehind, setCopiedBehind] = useState(false);
@@ -251,22 +274,49 @@ export default function WeeklyTrackingPage() {
 
   const load = useCallback(async (targetEnd?: string) => {
     const qs = targetEnd ? `?endDate=${encodeURIComponent(targetEnd)}` : "";
-    const res = await fetch(`/api/pages${qs}`, { cache: "no-store" });
-    if (res.status === 401) {
-      window.location.href = "/login";
-      return;
+    const url = `/api/pages${qs}`;
+    const cached = getCachedJson<{
+      pages?: PageRow[];
+      last7Dates?: string[];
+      cycleLabel?: string;
+      todayKey?: string;
+      isCurrentWeek?: boolean;
+      timezone?: string;
+      endDateKey?: string;
+    }>(url);
+    if (cached && Array.isArray(cached.pages)) {
+      setPages(cached.pages);
+      setLast7Dates(cached.last7Dates || []);
+      setCycleLabel(cached.cycleLabel || "");
+      setTodayKey(cached.todayKey || "");
+      setIsCurrentWeek(Boolean(cached.isCurrentWeek));
+      setTimezone(cached.timezone || "Asia/Kolkata");
+      if (!targetEnd && cached.endDateKey) setEndDate(cached.endDateKey);
     }
-    if (!res.ok) return;
-    const data = await res.json();
-    if (!data || !Array.isArray(data.pages)) return;
-    setPages(data.pages);
-    setLast7Dates(data.last7Dates || []);
-    setCycleLabel(data.cycleLabel || "");
-    setTodayKey(data.todayKey || "");
-    setIsCurrentWeek(Boolean(data.isCurrentWeek));
-    setTimezone(data.timezone || "America/New_York");
-    if (!targetEnd && data.endDateKey) {
-      setEndDate(data.endDateKey);
+    try {
+      const data = await fetchJsonCached<{
+        pages?: PageRow[];
+        last7Dates?: string[];
+        cycleLabel?: string;
+        todayKey?: string;
+        isCurrentWeek?: boolean;
+        timezone?: string;
+        endDateKey?: string;
+      }>(url, { staleMs: 25_000 });
+      if (!data || !Array.isArray(data.pages)) return;
+      setPages(data.pages);
+      setLast7Dates(data.last7Dates || []);
+      setCycleLabel(data.cycleLabel || "");
+      setTodayKey(data.todayKey || "");
+      setIsCurrentWeek(Boolean(data.isCurrentWeek));
+      setTimezone(data.timezone || "Asia/Kolkata");
+      if (!targetEnd && data.endDateKey) {
+        setEndDate(data.endDateKey);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("401")) {
+        window.location.href = "/login";
+      }
     }
   }, []);
 

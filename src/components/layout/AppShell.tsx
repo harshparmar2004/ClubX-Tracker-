@@ -23,7 +23,35 @@ import {
 import { BrandMark } from "@/components/ui/BrandMark";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { neonAuthClient } from "@/lib/auth/client";
+import {
+  fetchJsonCached,
+  invalidateClientCache,
+} from "@/lib/cache/client-cache";
 import type { SessionUser } from "@/lib/db/types";
+
+function getPrefetchApiUrl(href: string): string | null {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  switch (href) {
+    case "/":
+      return "/api/overview";
+    case "/daily-tracker":
+      return "/api/daily-tracker";
+    case "/pages":
+      return "/api/pages";
+    case "/monthly-views":
+      return `/api/monthly-views?year=${y}&month=${m}`;
+    case "/history":
+      return `/api/history?year=${y}&month=${m}`;
+    case "/reels":
+      return `/api/reels?year=${y}&month=${m}`;
+    case "/alerts":
+      return "/api/alerts?status=open";
+    default:
+      return null;
+  }
+}
 
 function getFallbackRouteTitle(pathname: string): string {
   if (pathname === "/") return "Overview";
@@ -103,6 +131,7 @@ export function AppShell({
 
   const handleSignOut = async () => {
     setSigningOut(true);
+    invalidateClientCache();
     try {
       if (user.authMode === "neon") {
         await neonAuthClient.signOut();
@@ -111,6 +140,13 @@ export function AppShell({
     } finally {
       router.push("/login");
       router.refresh();
+    }
+  };
+
+  const handlePrefetchTab = (href: string) => {
+    const apiUrl = getPrefetchApiUrl(href);
+    if (apiUrl) {
+      void fetchJsonCached(apiUrl, { staleMs: 30_000 }).catch(() => undefined);
     }
   };
 
@@ -154,6 +190,9 @@ export function AppShell({
                   <Link
                     key={item.href}
                     href={item.href}
+                    prefetch={true}
+                    onMouseEnter={() => handlePrefetchTab(item.href)}
+                    onFocus={() => handlePrefetchTab(item.href)}
                     onClick={() => setMobileOpen(false)}
                     className={`group relative flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-all duration-200 ${
                       active

@@ -33,6 +33,11 @@ import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
+import {
+  fetchJsonCached,
+  getCachedJson,
+  invalidateClientCache,
+} from "@/lib/cache/client-cache";
 import { formatCompact, formatNumber, formatPct } from "@/lib/format";
 
 interface OverviewData {
@@ -264,7 +269,9 @@ function CircularRing({
 }
 
 export default function OverviewPage() {
-  const [data, setData] = useState<OverviewData | null>(null);
+  const [data, setData] = useState<OverviewData | null>(() =>
+    getCachedJson<OverviewData>("/api/overview")
+  );
   const [error, setError] = useState<string | null>(null);
   const [trendMetric, setTrendMetric] = useState<TrendMetric>("monthlyViews");
   const [rankingMode, setRankingMode] = useState<RankingMode>("views");
@@ -274,22 +281,24 @@ export default function OverviewPage() {
   const [syncingAll, setSyncingAll] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     try {
-      const res = await fetch("/api/overview", { cache: "no-store" });
-      if (res.status === 401) {
+      const json = await fetchJsonCached<OverviewData>("/api/overview", {
+        force,
+        staleMs: 25_000,
+      });
+      setData(json);
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("401")) {
         window.location.href = "/login";
         return;
       }
-      if (!res.ok) throw new Error("Failed to load overview");
-      setData(await res.json());
-    } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load");
     }
   }, []);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
 
   const handleSyncAll = async () => {
@@ -318,7 +327,8 @@ export default function OverviewPage() {
       setNotice(
         `Synced ${state.succeeded}/${state.totalPages} active pages (${state.failed} failed).`
       );
-      await load();
+      invalidateClientCache();
+      await load(true);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "Sync failed");
     } finally {
