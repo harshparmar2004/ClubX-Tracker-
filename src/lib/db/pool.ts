@@ -65,13 +65,13 @@ export async function withRlsClient<T>(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query(`SELECT set_config('app.user_role', $1, true)`, [role]);
-    await client.query(`SELECT set_config('app.user_id', $1, true)`, [
-      userId ?? "",
-    ]);
-    if (options?.allowBackfill) {
-      await client.query(`SELECT set_config('app.allow_backfill', 'true', true)`);
-    }
+    await client.query(
+      `SELECT
+         set_config('app.user_role', $1, true),
+         set_config('app.user_id', $2, true),
+         set_config('app.allow_backfill', $3, true)`,
+      [role, userId ?? "", options?.allowBackfill ? "true" : "false"]
+    );
     const result = await fn(client);
     await client.query("COMMIT");
     return result;

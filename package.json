@@ -11,6 +11,7 @@
     "verify:core": "tsx scripts/verify-core.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:status": "tsx scripts/check-db.ts",
+    "db:test": "tsx scripts/test-neon.ts",
     "db:bootstrap-admin": "tsx scripts/bootstrap-admin.ts",
     "seed:demo": "tsx scripts/seed-demo.ts",
     "test-account": "tsx scripts/test-account.ts"
