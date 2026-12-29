@@ -267,7 +267,10 @@ function assertWriteRole(ctx: AccessContext) {
 
 function normalizePgDate(val: unknown): string {
   if (val instanceof Date) {
-    return val.toISOString().slice(0, 10);
+    const year = val.getFullYear();
+    const month = String(val.getMonth() + 1).padStart(2, "0");
+    const day = String(val.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
   }
   return String(val).slice(0, 10);
 }

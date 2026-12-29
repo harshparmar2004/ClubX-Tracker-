@@ -41,6 +41,7 @@ import {
   buildCumulativeMonthlyViewsSeries,
   computeMonthlyReelViews,
 } from "../src/lib/metrics/analytics";
+import { resolveEffectiveDailyRecords } from "../src/lib/metrics/daily-resolver";
 import {
   formatHourLabel12h,
   getCycleWindowForMonth,
@@ -653,6 +654,73 @@ async function verifyMemoryCache() {
   clearAllServerCache();
 }
 
+// 19. Unified Daily Resolver: Sat/Sun activity days -> partial (yellow), Mon zero-post closed day -> missed (red),
+//     stale incomplete with real reels -> upgraded to partial, pre-onboarding zero-post days -> untracked.
+const resolverPage: PageSafe = {
+  ...mockPage,
+  id: "p_clubx",
+  city_name: "Clubbing Cult",
+  story_min: 15,
+  reel_min: 2,
+  created_at: "2026-12-25T13:31:01.000Z", // 2026-12-25 19:01 IST
+  updated_at: "2026-12-29T14:58:00.000Z",
+};
+const resolvedCheck = resolveEffectiveDailyRecords({
+  pages: [resolverPage],
+  dailyRecords: [
+    // Stale incomplete record on Wed 12/23 despite real reels
+    {
+      id: "dr_23",
+      page_id: "p_clubx",
+      date: "2026-12-23",
+      stories_count: 0,
+      reels_count: 5,
+      story_min: 15,
+      reel_min: 2,
+      reel_views_that_day: null,
+      status: "incomplete",
+      story_ids: [],
+      reel_ids: ["r_23_1"],
+      locked_at: "2026-12-27T11:45:00Z",
+      created_at: "",
+      updated_at: "",
+    },
+  ],
+  stories: [
+    // Sat 12/26 14:02 IST
+    { id: "st_26", page_id: "p_clubx", posted_at: "2026-12-26T08:32:14Z", permalink: null, first_seen_at: "" },
+    // Sun 12/27 17:12 IST
+    { id: "st_27", page_id: "p_clubx", posted_at: "2026-12-27T11:42:23Z", permalink: null, first_seen_at: "" },
+  ],
+  media: [
+    // Sat 12/26 3 reels
+    { id: "r_26_1", page_id: "p_clubx", media_product_type: "REELS", media_type: "VIDEO", posted_at: "2026-12-26T05:53:18Z", permalink: null, caption: null, first_seen_at: "" },
+    { id: "r_26_2", page_id: "p_clubx", media_product_type: "REELS", media_type: "VIDEO", posted_at: "2026-12-26T08:27:41Z", permalink: null, caption: null, first_seen_at: "" },
+    { id: "r_26_3", page_id: "p_clubx", media_product_type: "REELS", media_type: "VIDEO", posted_at: "2026-12-26T09:44:50Z", permalink: null, caption: null, first_seen_at: "" },
+    // Sun 12/27 1 reel
+    { id: "r_27_1", page_id: "p_clubx", media_product_type: "REELS", media_type: "VIDEO", posted_at: "2026-12-27T11:40:44Z", permalink: null, caption: null, first_seen_at: "" },
+  ],
+  snapshots: [],
+  startDateKey: "2026-12-22",
+  endDateKey: "2026-12-28",
+  todayKey: "2026-12-29",
+  timeZone: "Asia/Kolkata",
+  dailyCutoffHour: 22,
+  defaultStoryMin: 15,
+  defaultReelMin: 2,
+});
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-22"), undefined, "Pre-onboarding zero-post day stays untracked");
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-23")?.status, "partial", "Wed 12/23 with 5 reels must upgrade from incomplete to partial");
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-26")?.status, "partial", "Sat 12/26 with 1 story + 3 reels must be partial (yellow)");
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-26")?.stories_count, 1);
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-26")?.reels_count, 3);
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-27")?.status, "partial", "Sun 12/27 with 1 story + 1 reel must be partial (yellow)");
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-27")?.stories_count, 1);
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-27")?.reels_count, 1);
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-28")?.status, "missed", "Mon 12/28 with 0 stories + 0 reels after onboarding must be missed (red)");
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-28")?.stories_count, 0);
+assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-28")?.reels_count, 0);
+
 verifyMemoryCache().then(() => {
-  console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10 PM cutoff, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, SQL migrations + RLS + Render blueprint checks, server TTL/singleflight cache, NULL preservation).");
+  console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10 PM cutoff, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, SQL migrations + RLS + Render blueprint checks, server TTL/singleflight cache, unified daily resolver, NULL preservation).");
 });

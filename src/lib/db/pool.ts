@@ -1,5 +1,10 @@
-import { Pool, type PoolClient } from "pg";
+import { Pool, types, type PoolClient } from "pg";
 import { redactSecrets } from "@/lib/crypto";
+
+// OID 1082 = PostgreSQL DATE. Return exact 'YYYY-MM-DD' strings as stored in Postgres
+// instead of letting node-postgres convert DATE into a server-local JS Date (which shifts
+// dates back by 1 day in positive-offset timezones like Asia/Kolkata when serialized to UTC).
+types.setTypeParser(1082, (val: string) => val);
 
 declare global {
   var __pagetrackerPgPool: Pool | undefined;

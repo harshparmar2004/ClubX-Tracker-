@@ -19,6 +19,7 @@ import {
   getPostsForPageDate,
   getReelsForPageDate,
 } from "@/lib/metrics/analytics";
+import { resolveEffectiveDailyRecords } from "@/lib/metrics/daily-resolver";
 import { classifyContentKind, isTrackableFeedMedia } from "@/lib/metrics/media";
 import {
   addDaysToDateKey,
@@ -110,19 +111,36 @@ export async function GET(request: Request) {
   const fetchEndKey =
     dateKey > cycle.endDateKey ? dateKey : cycle.endDateKey;
 
-  const [pages, allDailyRecords, allReels, allSnapshots] = await Promise.all([
-    listPagesSafe(auth.ctx),
-    listDailyRecords(auth.ctx, {
-      startDate: fetchStartKey,
-      endDate: fetchEndKey,
-    }),
-    listMedia(auth.ctx),
-    listMediaSnapshots(auth.ctx),
-  ]);
+  const [pages, allDailyRecords, allStories, allReels, allSnapshots] =
+    await Promise.all([
+      listPagesSafe(auth.ctx),
+      listDailyRecords(auth.ctx, {
+        startDate: fetchStartKey,
+        endDate: fetchEndKey,
+      }),
+      listStories(auth.ctx),
+      listMedia(auth.ctx),
+      listMediaSnapshots(auth.ctx),
+    ]);
 
-  const recordByPageAndDate = new Map(
-    allDailyRecords.map((r) => [`${r.page_id}:${r.date}`, r])
-  );
+  const resolved = resolveEffectiveDailyRecords({
+    pages,
+    dailyRecords: allDailyRecords,
+    stories: allStories,
+    media: allReels,
+    snapshots: allSnapshots,
+    startDateKey: fetchStartKey,
+    endDateKey: fetchEndKey,
+    todayKey,
+    timeZone: config.timezone,
+    dailyCutoffHour: config.daily_cutoff_hour,
+    defaultStoryMin: config.default_story_min,
+    defaultReelMin: config.default_reel_min,
+    defaultPostMin: config.default_post_min,
+  });
+
+  const effectiveDailyRecords = resolved.records;
+  const recordByPageAndDate = resolved.byPageDate;
   const dayReelsLookup = buildDayReelsLookup({
     reels: allReels,
     snapshots: allSnapshots,
@@ -189,7 +207,7 @@ export async function GET(request: Request) {
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
         defaultPostMin: config.default_post_min,
-        dailyRecords: allDailyRecords,
+        dailyRecords: effectiveDailyRecords,
         reels: allReels,
         snapshots: allSnapshots,
         cycle,

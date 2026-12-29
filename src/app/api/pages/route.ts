@@ -9,6 +9,7 @@ import {
   listMedia,
   listMediaSnapshots,
   listPagesSafe,
+  listStories,
 } from "@/lib/db/repository";
 import type { DailyStatus } from "@/lib/db/types";
 import { computeDayForPage } from "@/lib/jobs/close-day";
@@ -18,6 +19,7 @@ import {
   getPostsForPageDate,
   getReelsForPageDate,
 } from "@/lib/metrics/analytics";
+import { resolveEffectiveDailyRecords } from "@/lib/metrics/daily-resolver";
 import {
   addDaysToDateKey,
   getActiveCycleWindow,
@@ -30,9 +32,10 @@ export async function GET(request: Request) {
   const auth = await requireApiSession();
   if (!auth.ok) return auth.response;
 
-  const [config, pages, reels, snapshots, dailyRecords] = await Promise.all([
+  const [config, pages, stories, reels, snapshots, dailyRecords] = await Promise.all([
     getAppConfigPublic(auth.ctx),
     listPagesSafe(auth.ctx),
+    listStories(auth.ctx),
     listMedia(auth.ctx),
     listMediaSnapshots(auth.ctx),
     listDailyRecords(auth.ctx),
@@ -64,9 +67,28 @@ export async function GET(request: Request) {
     now
   );
 
-  const recordByPageAndDate = new Map(
-    dailyRecords.map((r) => [`${r.page_id}:${r.date}`, r])
-  );
+  const resolveStart =
+    prevStartKey < cycle.startDateKey ? prevStartKey : cycle.startDateKey;
+  const resolveEnd =
+    endDateKey > cycle.endDateKey ? endDateKey : cycle.endDateKey;
+  const resolved = resolveEffectiveDailyRecords({
+    pages,
+    dailyRecords,
+    stories,
+    media: reels,
+    snapshots,
+    startDateKey: resolveStart,
+    endDateKey: resolveEnd,
+    todayKey,
+    timeZone: config.timezone,
+    dailyCutoffHour: config.daily_cutoff_hour,
+    defaultStoryMin: config.default_story_min,
+    defaultReelMin: config.default_reel_min,
+    defaultPostMin: config.default_post_min,
+  });
+
+  const recordByPageAndDate = resolved.byPageDate;
+  const effectiveDailyRecords = resolved.records;
   const dayReelsLookup = buildDayReelsLookup({
     reels,
     snapshots,
@@ -92,7 +114,7 @@ export async function GET(request: Request) {
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
         defaultPostMin: config.default_post_min,
-        dailyRecords,
+        dailyRecords: effectiveDailyRecords,
         reels,
         snapshots,
         cycle,

@@ -13,6 +13,7 @@ import {
   listStories,
 } from "@/lib/db/repository";
 import { computePageCycleMetrics } from "@/lib/metrics/analytics";
+import { resolveEffectiveDailyRecords } from "@/lib/metrics/daily-resolver";
 import { classifyContentKind, isTrackableFeedMedia } from "@/lib/metrics/media";
 import {
   getActiveCycleWindow,
@@ -172,6 +173,22 @@ export async function GET(request: Request) {
     }
   }
 
+  const effectiveDailyRecords = resolveEffectiveDailyRecords({
+    pages,
+    dailyRecords,
+    stories: allStories,
+    media: allReels,
+    snapshots: mediaSnapshots,
+    startDateKey: prevCycle.startDateKey,
+    endDateKey: cycle.endDateKey,
+    todayKey,
+    timeZone: config.timezone,
+    dailyCutoffHour: config.daily_cutoff_hour,
+    defaultStoryMin: config.default_story_min,
+    defaultReelMin: config.default_reel_min,
+    defaultPostMin: config.default_post_min,
+  }).records;
+
   let lockedPagesCount = 0;
 
   const rawRows = pages.map((page) => {
@@ -187,7 +204,7 @@ export async function GET(request: Request) {
       page,
       defaultStoryMin: config.default_story_min,
       defaultReelMin: config.default_reel_min,
-      dailyRecords,
+      dailyRecords: effectiveDailyRecords,
       reels: allReels,
       snapshots: mediaSnapshots,
       cycle,
@@ -196,7 +213,7 @@ export async function GET(request: Request) {
       page,
       defaultStoryMin: config.default_story_min,
       defaultReelMin: config.default_reel_min,
-      dailyRecords,
+      dailyRecords: effectiveDailyRecords,
       reels: allReels,
       snapshots: mediaSnapshots,
       cycle: prevCycle,

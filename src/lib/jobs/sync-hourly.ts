@@ -25,7 +25,9 @@ import {
 } from "@/lib/instagram/client";
 import { InstagramApiError } from "@/lib/instagram/types";
 import {
+  addDaysToDateKey,
   isDayPastGraceWindow,
+  listDateKeysBetween,
   toDateKeyInTimezone,
 } from "@/lib/metrics/timezone";
 import { computeDayForPage } from "./close-day";
@@ -332,72 +334,164 @@ export async function syncSinglePage(
       error: insightsPermissionWarning,
     });
 
-    // 4. On initial/forced sync, materialize daily_records for any past closed days where real reels were posted
-    //    so Weekly Tracking, History Calendar, and Overview reflect the account's real historical reel activity immediately.
-    if (options?.forceAllSnapshots && allPageReels.length > 0) {
-      try {
-        const now = new Date();
-        const todayKey = toDateKeyInTimezone(now, config.timezone);
-        const existingRecs = await listDailyRecords(SYSTEM_CTX, {
-          pageId: page.id,
-        });
-        const existingDateSet = new Set(existingRecs.map((r) => r.date));
+    // 4. Materialize daily_records for all closed days (since page onboarding + recent media dates up to 30d back)
+    //    so Weekly Tracking, Daily Tracker, History Calendar, Overview, and Company Board stay 100% accurate
+    //    for both active days (complete/partial) and zero-post missed days (red, 0%).
+    try {
+      const now = new Date();
+      const todayKey = toDateKeyInTimezone(now, config.timezone);
+      const minLookbackKey = addDaysToDateKey(todayKey, -30);
+      const createdDateKey = page.created_at
+        ? toDateKeyInTimezone(page.created_at, config.timezone)
+        : todayKey;
+      const effectiveCreatedKey =
+        createdDateKey < minLookbackKey ? minLookbackKey : createdDateKey;
 
-        const pastReelDates = Array.from(
-          new Set(
-            allPageReels
-              .map((r) => toDateKeyInTimezone(new Date(r.posted_at), config.timezone))
-              .filter(
-                (dk) =>
-                  dk < todayKey &&
-                  !existingDateSet.has(dk) &&
-                  isDayPastGraceWindow(
-                    dk,
-                    config.timezone,
-                    config.day_grace_hours,
-                    now,
-                    config.daily_cutoff_hour
-                  )
-              )
+      const existingRecs = await listDailyRecords(SYSTEM_CTX, {
+        pageId: page.id,
+        startDate: minLookbackKey,
+        endDate: todayKey,
+      });
+      const existingByDate = new Map(existingRecs.map((r) => [r.date, r]));
+
+      const candidateDateSet = new Set<string>();
+      // Every calendar day since page onboarding up to today (if closed past grace window)
+      if (effectiveCreatedKey <= todayKey) {
+        for (const dk of listDateKeysBetween(effectiveCreatedKey, todayKey)) {
+          if (
+            isDayPastGraceWindow(
+              dk,
+              config.timezone,
+              config.day_grace_hours,
+              now,
+              config.daily_cutoff_hour
+            )
+          ) {
+            candidateDateSet.add(dk);
+          }
+        }
+      }
+      // Also include any pre-onboarding recent dates (within 30d) where real reels were posted
+      for (const r of allPageReels) {
+        const dk = toDateKeyInTimezone(new Date(r.posted_at), config.timezone);
+        if (
+          dk >= minLookbackKey &&
+          dk < todayKey &&
+          isDayPastGraceWindow(
+            dk,
+            config.timezone,
+            config.day_grace_hours,
+            now,
+            config.daily_cutoff_hour
           )
-        ).sort();
+        ) {
+          candidateDateSet.add(dk);
+        }
+      }
 
-        for (const dk of pastReelDates) {
+      const refreshedPage = {
+        ...page,
+        status: "active" as const,
+        last_sync_at: finishedAt,
+      };
+
+      const candidateDates = Array.from(candidateDateSet).sort();
+      for (const dk of candidateDates) {
+        try {
+          const existing = existingByDate.get(dk);
           const computed = await computeDayForPage({
-            page,
+            page: refreshedPage,
             dateKey: dk,
             timeZone: config.timezone,
             dailyCutoffHour: config.daily_cutoff_hour,
             graceHours: config.day_grace_hours,
             defaultStoryMin: config.default_story_min,
             defaultReelMin: config.default_reel_min,
+            defaultPostMin: config.default_post_min,
             isLiveToday: false,
           });
-          // Since Instagram only exposes stories for 24h, historical days before initial connection
-          // had no story capture running; if reels were posted, record actual reel count accurately.
-          await saveDailyRecord(SYSTEM_CTX, {
-            page_id: page.id,
-            date: dk,
-            stories_count: computed.storiesCount,
-            reels_count: computed.reelsCount,
-            story_min: computed.storyMin,
-            reel_min: computed.reelMin,
-            reel_views_that_day: computed.reelViewsThatDay,
-            status:
-              computed.reelsCount > 0 || computed.storiesCount > 0
-                ? computed.storiesCount >= computed.storyMin &&
-                  computed.reelsCount >= computed.reelMin
-                  ? "complete"
-                  : "partial"
-                : "incomplete",
-            story_ids: computed.storyIds,
-            reel_ids: computed.reelIds,
-            locked_at: finishedAt,
-          });
+
+          const hasActivity =
+            computed.storiesCount > 0 ||
+            computed.reelsCount > 0 ||
+            computed.postsCount > 0;
+          const nextStatus = hasActivity
+            ? computed.storiesCount >= computed.storyMin &&
+              computed.reelsCount >= computed.reelMin &&
+              (computed.postMin <= 0 || computed.postsCount >= computed.postMin)
+              ? ("complete" as const)
+              : ("partial" as const)
+            : dk >= createdDateKey
+              ? ("missed" as const)
+              : ("incomplete" as const);
+
+          if (!existing) {
+            if (!hasActivity && dk < createdDateKey) continue;
+            await saveDailyRecord(SYSTEM_CTX, {
+              page_id: page.id,
+              date: dk,
+              stories_count: computed.storiesCount,
+              reels_count: computed.reelsCount,
+              story_min: computed.storyMin,
+              reel_min: computed.reelMin,
+              reel_views_that_day: computed.reelViewsThatDay,
+              status: nextStatus,
+              story_ids: computed.storyIds,
+              reel_ids: computed.reelIds,
+              locked_at: finishedAt,
+            });
+          } else {
+            // Upgrade stale locked rows if real activity was missed or marked `incomplete`
+            const needsUpgrade =
+              (hasActivity && existing.status === "incomplete") ||
+              computed.storiesCount > existing.stories_count ||
+              computed.reelsCount > existing.reels_count;
+            if (needsUpgrade) {
+              const mergedStories = Math.max(
+                existing.stories_count,
+                computed.storiesCount
+              );
+              const mergedReels = Math.max(
+                existing.reels_count,
+                computed.reelsCount
+              );
+              const mergedStatus =
+                mergedStories >= existing.story_min &&
+                mergedReels >= existing.reel_min
+                  ? ("complete" as const)
+                  : mergedStories > 0 || mergedReels > 0 || computed.postsCount > 0
+                    ? ("partial" as const)
+                    : nextStatus;
+              await saveDailyRecord(
+                SYSTEM_CTX,
+                {
+                  page_id: page.id,
+                  date: dk,
+                  stories_count: mergedStories,
+                  reels_count: mergedReels,
+                  story_min: existing.story_min,
+                  reel_min: existing.reel_min,
+                  reel_views_that_day:
+                    computed.reelViewsThatDay ?? existing.reel_views_that_day,
+                  status: mergedStatus,
+                  story_ids: Array.from(
+                    new Set([...existing.story_ids, ...computed.storyIds])
+                  ),
+                  reel_ids: Array.from(
+                    new Set([...existing.reel_ids, ...computed.reelIds])
+                  ),
+                  locked_at: existing.locked_at ?? finishedAt,
+                },
+                { allowBackfill: true }
+              );
+            }
+          }
+        } catch {
+          // Isolate per-date failures so one locked row never blocks other closed days
         }
-      } catch {
-        // Non-fatal: hourly close-day handles ongoing days automatically
       }
+    } catch {
+      // Non-fatal: hourly close-day handles ongoing days automatically
     }
 
     return {

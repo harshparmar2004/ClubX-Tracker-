@@ -6,6 +6,7 @@ import {
   listMedia,
   listMediaSnapshots,
   listPagesSafe,
+  listStories,
 } from "@/lib/db/repository";
 import {
   buildDayReelsLookup,
@@ -13,9 +14,11 @@ import {
   getPostsForPageDate,
   getReelsForPageDate,
 } from "@/lib/metrics/analytics";
+import { resolveEffectiveDailyRecords } from "@/lib/metrics/daily-resolver";
 import {
   getActiveCycleWindow,
   getCycleWindowForMonth,
+  getDayComplianceWindowUtc,
   listDateKeysBetween,
   toDateKeyInTimezone,
 } from "@/lib/metrics/timezone";
@@ -24,9 +27,10 @@ export async function GET(request: Request) {
   const auth = await requireApiSession();
   if (!auth.ok) return auth.response;
 
-  const [config, pages, reels, snapshots] = await Promise.all([
+  const [config, pages, stories, reels, snapshots] = await Promise.all([
     getAppConfigPublic(auth.ctx),
     listPagesSafe(auth.ctx),
+    listStories(auth.ctx),
     listMedia(auth.ctx),
     listMediaSnapshots(auth.ctx),
   ]);
@@ -71,7 +75,7 @@ export async function GET(request: Request) {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const allRecords = await listDailyRecords(auth.ctx, {
+  const persistedRecords = await listDailyRecords(auth.ctx, {
     startDate: effectiveStart,
     endDate: effectiveEnd,
     pageIds: selectedPageIds.length > 0 ? selectedPageIds : undefined,
@@ -83,13 +87,72 @@ export async function GET(request: Request) {
       : pages;
   const pageMap = new Map(pages.map((p) => [p.id, p]));
 
+  const { cutoff: todayCutoffUtc } = getDayComplianceWindowUtc(
+    todayKey,
+    config.timezone,
+    config.daily_cutoff_hour
+  );
+  const cutoffPassedToday = now.getTime() >= todayCutoffUtc.getTime();
+  const includesCurrentToday =
+    todayKey >= effectiveStart && todayKey <= effectiveEnd;
+
+  const resolvedClosed = resolveEffectiveDailyRecords({
+    pages: filteredPages,
+    dailyRecords: persistedRecords,
+    stories,
+    media: reels,
+    snapshots,
+    startDateKey: effectiveStart,
+    endDateKey: effectiveEnd,
+    todayKey,
+    timeZone: config.timezone,
+    dailyCutoffHour: config.daily_cutoff_hour,
+    defaultStoryMin: config.default_story_min,
+    defaultReelMin: config.default_reel_min,
+    defaultPostMin: config.default_post_min,
+    includeToday: false,
+    cutoffPassedToday,
+  });
+
+  const resolvedWithToday = includesCurrentToday
+    ? resolveEffectiveDailyRecords({
+        pages: filteredPages,
+        dailyRecords: persistedRecords,
+        stories,
+        media: reels,
+        snapshots,
+        startDateKey: effectiveStart,
+        endDateKey: effectiveEnd,
+        todayKey,
+        timeZone: config.timezone,
+        dailyCutoffHour: config.daily_cutoff_hour,
+        defaultStoryMin: config.default_story_min,
+        defaultReelMin: config.default_reel_min,
+        defaultPostMin: config.default_post_min,
+        includeToday: true,
+        cutoffPassedToday,
+      })
+    : resolvedClosed;
+
+  // Closed days drive Monthly Summary compliance (matching Overview & Monthly Views);
+  // Calendar + Daily Table also display today's live activity when viewing the active month.
+  const closedRecords = resolvedClosed.records;
+  const allRecords = resolvedWithToday.records.filter(
+    (r) =>
+      r.date < todayKey ||
+      r.stories_count > 0 ||
+      r.reels_count > 0 ||
+      r.posts_count > 0 ||
+      cutoffPassedToday
+  );
+
   // Monthly Summary per page
   let summaryRows = filteredPages.map((page) =>
     computePageCycleMetrics({
       page,
       defaultStoryMin: config.default_story_min,
       defaultReelMin: config.default_reel_min,
-      dailyRecords: allRecords,
+      dailyRecords: closedRecords,
       reels,
       snapshots,
       cycle,

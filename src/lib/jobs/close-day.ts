@@ -153,6 +153,31 @@ export async function computeDayForPage(params: {
     });
     unreliable = reliability.unreliable;
     unreliableReason = reliability.reason;
+
+    // On-demand / hybrid sync deployments (or localhost) may not have a cron sync inside every day's window.
+    // When there were NO token failures and the page is connected & active:
+    // - If real stories/reels/posts were posted, NEVER hide them as `incomplete` -> evaluate as `partial`/`complete`.
+    // - If 0 items were posted AFTER the page was onboarded AND a successful sync ran after day cutoff,
+    //   we confirmed nothing was posted -> evaluate as `missed` (red, 0%).
+    const noWindowSyncOnly =
+      unreliable &&
+      unreliableReason === "No sync runs recorded for this day" &&
+      page.is_connected &&
+      page.status === "active";
+    if (noWindowSyncOnly) {
+      const hasAnyActivity =
+        stories.length > 0 || reels.length > 0 || feedPosts.length > 0;
+      const createdDateKey = page.created_at
+        ? toDateKeyInTimezone(page.created_at, timeZone)
+        : dateKey;
+      const syncedAfterCutoff =
+        page.last_sync_at !== null &&
+        new Date(page.last_sync_at).getTime() >= end.getTime();
+      if (hasAnyActivity || (dateKey >= createdDateKey && syncedAfterCutoff)) {
+        unreliable = false;
+        unreliableReason = null;
+      }
+    }
   }
 
   const status = computeDailyStatus({
@@ -213,9 +238,14 @@ export async function runCloseDayJob(now = new Date()): Promise<{
   const pages = await listPagesSafe(SYSTEM_CTX);
   const todayKey = toDateKeyInTimezone(now, config.timezone);
 
-  // Check up to 2 days back AND today (so when daily_cutoff_hour < 24, e.g. 10:00 PM IST,
-  // today concludes and locks automatically right after 10:00 PM for the 10:30 PM manager review!)
+  // Check up to 7 days back AND today (so weekends / paused crons never leave unclosed gaps,
+  // and when daily_cutoff_hour < 24, e.g. 10:00 PM IST, today locks right at 10:00 PM!)
   const candidateDates = [
+    addDaysToDateKey(todayKey, -7),
+    addDaysToDateKey(todayKey, -6),
+    addDaysToDateKey(todayKey, -5),
+    addDaysToDateKey(todayKey, -4),
+    addDaysToDateKey(todayKey, -3),
     addDaysToDateKey(todayKey, -2),
     addDaysToDateKey(todayKey, -1),
     todayKey,
@@ -261,8 +291,12 @@ export async function runCloseDayJob(now = new Date()): Promise<{
 
   for (const page of pages) {
     if (page.status === "paused") continue;
+    const createdDateKey = page.created_at
+      ? toDateKeyInTimezone(page.created_at, config.timezone)
+      : todayKey;
 
     for (const dateKey of candidateDates) {
+      if (dateKey < createdDateKey) continue;
       if (lockedKeySet.has(`${page.id}:${dateKey}`)) {
         skippedAlreadyLocked++;
         continue;

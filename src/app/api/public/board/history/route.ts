@@ -17,6 +17,7 @@ import {
   getPostsForPageDate,
   getReelsForPageDate,
 } from "@/lib/metrics/analytics";
+import { resolveEffectiveDailyRecords } from "@/lib/metrics/daily-resolver";
 import {
   computeDailyWorkPercent,
   computeMonthlyLevel,
@@ -259,6 +260,23 @@ export async function GET(request: Request) {
     );
   }
 
+  const resolved = resolveEffectiveDailyRecords({
+    pages,
+    dailyRecords: allDailyRecords,
+    stories: allStories,
+    media: allMedia,
+    snapshots: allSnapshots,
+    startDateKey: cycle.startDateKey,
+    endDateKey: cycle.endDateKey,
+    todayKey,
+    timeZone: config.timezone,
+    dailyCutoffHour: config.daily_cutoff_hour,
+    defaultStoryMin: config.default_story_min,
+    defaultReelMin: config.default_reel_min,
+    defaultPostMin: config.default_post_min,
+  });
+  const effectiveDailyRecords = resolved.records;
+
   const rawLeaderboard = pages.map((page) => {
     const locked = lockedMap.get(`${page.id}:${year}-${month}`) ?? null;
     const cm = computePageCycleMetrics({
@@ -266,7 +284,7 @@ export async function GET(request: Request) {
       defaultStoryMin: config.default_story_min,
       defaultReelMin: config.default_reel_min,
       defaultPostMin: config.default_post_min,
-      dailyRecords: allDailyRecords,
+      dailyRecords: effectiveDailyRecords,
       reels: allMedia,
       snapshots: allSnapshots,
       cycle,
@@ -376,7 +394,7 @@ export async function GET(request: Request) {
     timeZone: config.timezone,
   });
 
-  const monthRecords = allDailyRecords.filter(
+  const monthRecords = effectiveDailyRecords.filter(
     (r) =>
       r.date >= cycle.startDateKey &&
       r.date <= cycle.endDateKey &&

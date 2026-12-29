@@ -34,6 +34,7 @@ import {
   getPostsForPageDate,
   getReelsForPageDate,
 } from "@/lib/metrics/analytics";
+import { resolveEffectiveDailyRecords } from "@/lib/metrics/daily-resolver";
 import {
   addDaysToDateKey,
   getCycleWindowForMonth,
@@ -112,11 +113,31 @@ export async function GET(
     isLiveToday: true,
   });
 
+  const resolveStart =
+    prevWeekStartKey < cycle.startDateKey ? prevWeekStartKey : cycle.startDateKey;
+  const resolveEnd =
+    weekEndKey > cycle.endDateKey ? weekEndKey : cycle.endDateKey;
+  const resolved = resolveEffectiveDailyRecords({
+    pages: [page],
+    dailyRecords,
+    stories,
+    media: reels,
+    snapshots,
+    startDateKey: resolveStart,
+    endDateKey: resolveEnd,
+    todayKey,
+    timeZone: config.timezone,
+    dailyCutoffHour: config.daily_cutoff_hour,
+    defaultStoryMin: config.default_story_min,
+    defaultReelMin: config.default_reel_min,
+    defaultPostMin: config.default_post_min,
+  });
+
   const cycleMetrics = computePageCycleMetrics({
     page,
     defaultStoryMin: config.default_story_min,
     defaultReelMin: config.default_reel_min,
-    dailyRecords,
+    dailyRecords: resolved.records,
     reels,
     snapshots,
     cycle,
@@ -135,7 +156,7 @@ export async function GET(
     timeZone: config.timezone,
   });
 
-  const recordByDate = new Map(dailyRecords.map((d) => [d.date, d]));
+  const recordByDate = new Map(resolved.records.map((d) => [d.date, d]));
   const effectiveStoryMin = page.story_min ?? config.default_story_min;
   const effectiveReelMin = page.reel_min ?? config.default_reel_min;
 

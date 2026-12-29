@@ -5,6 +5,7 @@ import {
   listMedia,
   listMediaSnapshots,
   listPagesSafe,
+  listStories,
 } from "@/lib/db/repository";
 import { computeDayForPage } from "@/lib/jobs/close-day";
 import {
@@ -13,6 +14,7 @@ import {
   getPostsForPageDate,
   getReelsForPageDate,
 } from "@/lib/metrics/analytics";
+import { resolveEffectiveDailyRecords } from "@/lib/metrics/daily-resolver";
 import {
   computeDailyLevel,
   computeDailyWorkPercent,
@@ -72,19 +74,36 @@ export async function GET(request: Request) {
   const fetchEndKey =
     dateKey > cycle.endDateKey ? dateKey : cycle.endDateKey;
 
-  const [pages, allDailyRecords, allMedia, allSnapshots] = await Promise.all([
-    listPagesSafe(SYSTEM_CTX),
-    listDailyRecords(SYSTEM_CTX, {
-      startDate: fetchStartKey,
-      endDate: fetchEndKey,
-    }),
-    listMedia(SYSTEM_CTX),
-    listMediaSnapshots(SYSTEM_CTX),
-  ]);
+  const [pages, allDailyRecords, allStories, allMedia, allSnapshots] =
+    await Promise.all([
+      listPagesSafe(SYSTEM_CTX),
+      listDailyRecords(SYSTEM_CTX, {
+        startDate: fetchStartKey,
+        endDate: fetchEndKey,
+      }),
+      listStories(SYSTEM_CTX),
+      listMedia(SYSTEM_CTX),
+      listMediaSnapshots(SYSTEM_CTX),
+    ]);
 
-  const recordByPageAndDate = new Map(
-    allDailyRecords.map((r) => [`${r.page_id}:${r.date}`, r])
-  );
+  const resolved = resolveEffectiveDailyRecords({
+    pages,
+    dailyRecords: allDailyRecords,
+    stories: allStories,
+    media: allMedia,
+    snapshots: allSnapshots,
+    startDateKey: fetchStartKey,
+    endDateKey: fetchEndKey,
+    todayKey,
+    timeZone: config.timezone,
+    dailyCutoffHour: config.daily_cutoff_hour,
+    defaultStoryMin: config.default_story_min,
+    defaultReelMin: config.default_reel_min,
+    defaultPostMin: config.default_post_min,
+  });
+
+  const effectiveDailyRecords = resolved.records;
+  const recordByPageAndDate = resolved.byPageDate;
   const dayReelsLookup = buildDayReelsLookup({
     reels: allMedia,
     snapshots: allSnapshots,
@@ -140,7 +159,7 @@ export async function GET(request: Request) {
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
         defaultPostMin: config.default_post_min,
-        dailyRecords: allDailyRecords,
+        dailyRecords: effectiveDailyRecords,
         reels: allMedia,
         snapshots: allSnapshots,
         cycle,

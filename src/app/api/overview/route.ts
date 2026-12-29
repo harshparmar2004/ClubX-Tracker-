@@ -18,6 +18,7 @@ import {
   computeMonthlyReelViews,
   computePageCycleMetrics,
 } from "@/lib/metrics/analytics";
+import { resolveEffectiveDailyRecords } from "@/lib/metrics/daily-resolver";
 import { classifyContentKind, isTrackableFeedMedia } from "@/lib/metrics/media";
 import {
   addDaysToDateKey,
@@ -69,6 +70,27 @@ export async function GET() {
     config.timezone,
     now
   );
+
+  const start30KeyForResolve = addDaysToDateKey(todayKey, -30);
+  const resolveStartKey =
+    start30KeyForResolve < cycle.startDateKey
+      ? start30KeyForResolve
+      : cycle.startDateKey;
+  const effectiveDailyRecords = resolveEffectiveDailyRecords({
+    pages,
+    dailyRecords,
+    stories: allStories,
+    media: reels,
+    snapshots,
+    startDateKey: resolveStartKey,
+    endDateKey: cycle.endDateKey,
+    todayKey,
+    timeZone: config.timezone,
+    dailyCutoffHour: config.daily_cutoff_hour,
+    defaultStoryMin: config.default_story_min,
+    defaultReelMin: config.default_reel_min,
+    defaultPostMin: config.default_post_min,
+  }).records;
 
   const startMs = cycle.startUtc.getTime();
   const endMs = cycle.endUtc.getTime();
@@ -137,7 +159,7 @@ export async function GET() {
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
         defaultPostMin: config.default_post_min,
-        dailyRecords,
+        dailyRecords: effectiveDailyRecords,
         reels,
         snapshots,
         cycle,
@@ -304,7 +326,7 @@ export async function GET() {
       ? Math.round((cycleComplete / cycleCountable) * 1000) / 10
       : null;
 
-  const countableCycleRecords = dailyRecords.filter(
+  const countableCycleRecords = effectiveDailyRecords.filter(
     (r) =>
       r.date >= cycle.startDateKey &&
       r.date <= cycle.endDateKey &&
@@ -374,8 +396,8 @@ export async function GET() {
   const yesterdayKey = addDaysToDateKey(todayKey, -1);
   const dateKeys30 = listDateKeysBetween(start30Key, yesterdayKey);
 
-  const recordsByDate = new Map<string, typeof dailyRecords>();
-  for (const r of dailyRecords) {
+  const recordsByDate = new Map<string, typeof effectiveDailyRecords>();
+  for (const r of effectiveDailyRecords) {
     if (r.date >= start30Key && r.date <= yesterdayKey) {
       const list = recordsByDate.get(r.date) ?? [];
       list.push(r);
