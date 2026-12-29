@@ -122,21 +122,126 @@ export function getDayWindowUtc(
 }
 
 /**
- * Returns the daily compliance window starting at 12:00 AM (midnight) and concluding at
- * `dailyCutoffHour` (1–24; e.g., 22 = 10:00 PM IST, 24 = 12:00 AM midnight) in `timeZone`.
+ * Parses a "HH:MM" 24-hour string (e.g. "22:30" -> { hour: 22, minute: 30 }).
+ * Returns null if invalid or omitted.
+ */
+export function parseTimeHHMM(
+  timeStr?: string | null
+): { hour: number; minute: number } | null {
+  if (!timeStr || typeof timeStr !== "string") return null;
+  const m = timeStr.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (
+    !Number.isFinite(hour) ||
+    !Number.isFinite(minute) ||
+    hour < 0 ||
+    hour > 24 ||
+    minute < 0 ||
+    minute > 59 ||
+    (hour === 24 && minute > 0)
+  ) {
+    return null;
+  }
+  return { hour, minute };
+}
+
+/**
+ * Returns the daily compliance window starting at 12:00 AM (midnight), entering the
+ * automatic final refresh window at `dailyCutoffHour:00` (e.g. 10:00 PM IST), and
+ * concluding strictly at `hardDeadlineTime` (e.g. "22:30" = 10:30 PM IST).
+ *
+ * When `hardDeadlineTime` is omitted, `cutoff` equals `autoRefreshStart` for backwards compatibility.
  */
 export function getDayComplianceWindowUtc(
   dateKey: string,
   timeZone: string,
-  dailyCutoffHour = 24
-): { start: Date; cutoff: Date; fullDayEnd: Date } {
+  dailyCutoffHour = 24,
+  hardDeadlineTime?: string | null
+): { start: Date; autoRefreshStart: Date; cutoff: Date; fullDayEnd: Date } {
   const { start, end: fullDayEnd } = getDayWindowUtc(dateKey, timeZone);
   const clampedHour = Math.max(1, Math.min(24, Math.round(dailyCutoffHour)));
-  const cutoff =
+  const autoRefreshStart =
     clampedHour >= 24
       ? fullDayEnd
       : getZonedTimeUtc(dateKey, clampedHour, 0, timeZone);
-  return { start, cutoff, fullDayEnd };
+
+  const parsedDeadline = parseTimeHHMM(hardDeadlineTime);
+  let cutoff = autoRefreshStart;
+  if (parsedDeadline) {
+    const candidate =
+      parsedDeadline.hour >= 24
+        ? fullDayEnd
+        : getZonedTimeUtc(
+            dateKey,
+            parsedDeadline.hour,
+            parsedDeadline.minute,
+            timeZone
+          );
+    cutoff =
+      candidate.getTime() >= autoRefreshStart.getTime()
+        ? candidate
+        : autoRefreshStart;
+  }
+
+  return { start, autoRefreshStart, cutoff, fullDayEnd };
+}
+
+export type DailyDeadlinePhase = "open" | "auto_refresh" | "closed";
+
+export interface DailyDeadlineState {
+  phase: DailyDeadlinePhase;
+  startIso: string;
+  autoRefreshStartIso: string;
+  deadlineIso: string;
+  msUntilAutoRefresh: number;
+  msUntilDeadline: number;
+  inAutoRefreshWindow: boolean;
+  cutoffPassed: boolean;
+}
+
+/**
+ * Evaluates where `now` sits inside the daily tracking lifecycle:
+ * - "open"         : 12:00 AM -> autoRefreshStart (e.g. 10:00 PM IST)
+ * - "auto_refresh" : autoRefreshStart (10:00 PM) -> hard deadline (10:30 PM IST)
+ * - "closed"       : at or after hard deadline (10:30 PM IST) — day locked, no further requests accepted
+ */
+export function getDailyDeadlineState(params: {
+  dateKey: string;
+  timeZone: string;
+  dailyCutoffHour: number;
+  hardDeadlineTime?: string | null;
+  now?: Date;
+}): DailyDeadlineState {
+  const now = params.now ?? new Date();
+  const { start, autoRefreshStart, cutoff } = getDayComplianceWindowUtc(
+    params.dateKey,
+    params.timeZone,
+    params.dailyCutoffHour,
+    params.hardDeadlineTime
+  );
+  const nowMs = now.getTime();
+  const autoMs = autoRefreshStart.getTime();
+  const cutoffMs = cutoff.getTime();
+
+  let phase: DailyDeadlinePhase = "open";
+  if (nowMs >= cutoffMs) {
+    phase = "closed";
+  } else if (nowMs >= autoMs) {
+    phase = "auto_refresh";
+  }
+
+  return {
+    phase,
+    startIso: start.toISOString(),
+    autoRefreshStartIso: autoRefreshStart.toISOString(),
+    deadlineIso: cutoff.toISOString(),
+    msUntilAutoRefresh: Math.max(0, autoMs - nowMs),
+    msUntilDeadline: Math.max(0, cutoffMs - nowMs),
+    inAutoRefreshWindow: phase === "auto_refresh",
+    cutoffPassed: phase === "closed",
+  };
 }
 
 /**
@@ -159,21 +264,24 @@ export function formatHourLabel12h(hourOrTime: number | string): string {
 }
 
 /**
- * Returns true if `dateKey` has passed its daily cutoff + `graceHours` in `timeZone` as of `now`.
- * When `dailyCutoffHour = 24` (default for legacy callers), checks midnight + `graceHours`.
- * When `dailyCutoffHour = 22` and `graceHours = 0` (IST 10:00 PM cutoff), locks right at 10:00 PM IST.
+ * Returns true if `dateKey` has passed its hard daily deadline + `graceHours` in `timeZone` as of `now`.
+ * When `dailyCutoffHour = 22`, `hardDeadlineTime = "22:30"`, `graceHours = 0`:
+ * - 10:00 PM – 10:29:59 PM IST -> false (auto-refresh final window, still accepting posts)
+ * - 10:30:00 PM IST onward     -> true  (hard deadline reached, day locks permanently!)
  */
 export function isDayPastGraceWindow(
   dateKey: string,
   timeZone: string,
   graceHours: number,
   now = new Date(),
-  dailyCutoffHour = 24
+  dailyCutoffHour = 24,
+  hardDeadlineTime?: string | null
 ): boolean {
   const { cutoff } = getDayComplianceWindowUtc(
     dateKey,
     timeZone,
-    dailyCutoffHour
+    dailyCutoffHour,
+    hardDeadlineTime
   );
   const lockThreshold = new Date(
     cutoff.getTime() + graceHours * 60 * 60 * 1000

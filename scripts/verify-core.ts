@@ -45,6 +45,7 @@ import { resolveEffectiveDailyRecords } from "../src/lib/metrics/daily-resolver"
 import {
   formatHourLabel12h,
   getCycleWindowForMonth,
+  getDailyDeadlineState,
   getDayComplianceWindowUtc,
   isDayPastGraceWindow,
 } from "../src/lib/metrics/timezone";
@@ -721,6 +722,87 @@ assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-28")?.status, "missed
 assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-28")?.stories_count, 0);
 assert.equal(resolvedCheck.byPageDate.get("p_clubx:2026-12-28")?.reels_count, 0);
 
+// 20. 10:00 PM -> 10:30 PM IST Auto-Refresh Window & Hard 10:30 PM Deadline Enforcement
+const deadlineWin = getDayComplianceWindowUtc("2026-12-29", "Asia/Kolkata", 22, "22:30");
+// 2026-12-29 22:00 IST = 2026-12-29T16:30:00.000Z; 22:30 IST = 2026-12-29T17:00:00.000Z
+assert.equal(deadlineWin.autoRefreshStart.toISOString(), "2026-12-29T16:30:00.000Z", "Auto-refresh starts at 10:00 PM IST");
+assert.equal(deadlineWin.cutoff.toISOString(), "2026-12-29T17:00:00.000Z", "Hard deadline locks strictly at 10:30 PM IST");
+
+const stateBefore10 = getDailyDeadlineState({
+  dateKey: "2026-12-29",
+  timeZone: "Asia/Kolkata",
+  dailyCutoffHour: 22,
+  hardDeadlineTime: "22:30",
+  now: new Date("2026-12-29T16:15:00.000Z"), // 9:45 PM IST
+});
+assert.equal(stateBefore10.phase, "open");
+assert.equal(stateBefore10.inAutoRefreshWindow, false);
+assert.equal(stateBefore10.cutoffPassed, false);
+
+const stateAt1015 = getDailyDeadlineState({
+  dateKey: "2026-12-29",
+  timeZone: "Asia/Kolkata",
+  dailyCutoffHour: 22,
+  hardDeadlineTime: "22:30",
+  now: new Date("2026-12-29T16:45:00.000Z"), // 10:15 PM IST
+});
+assert.equal(stateAt1015.phase, "auto_refresh", "10:15 PM IST must be inside automatic refresh window");
+assert.equal(stateAt1015.inAutoRefreshWindow, true);
+assert.equal(stateAt1015.cutoffPassed, false);
+assert.equal(
+  isDayPastGraceWindow("2026-12-29", "Asia/Kolkata", 0, new Date("2026-12-29T16:59:59.000Z"), 22, "22:30"),
+  false,
+  "10:29:59 PM IST is still accepting posts"
+);
+
+const stateAt1030 = getDailyDeadlineState({
+  dateKey: "2026-12-29",
+  timeZone: "Asia/Kolkata",
+  dailyCutoffHour: 22,
+  hardDeadlineTime: "22:30",
+  now: new Date("2026-12-29T17:00:00.000Z"), // 10:30:00 PM IST
+});
+assert.equal(stateAt1030.phase, "closed", "10:30:00 PM IST closes the day permanently");
+assert.equal(stateAt1030.cutoffPassed, true);
+assert.equal(
+  isDayPastGraceWindow("2026-12-29", "Asia/Kolkata", 0, new Date("2026-12-29T17:00:00.000Z"), 22, "22:30"),
+  true,
+  "10:30:00 PM IST triggers final lock"
+);
+
+// Verify items posted at 10:25 PM IST ARE counted, while items posted at 10:31 PM IST are strictly REJECTED
+const deadlineRejection = resolveEffectiveDailyRecords({
+  pages: [resolverPage],
+  dailyRecords: [],
+  stories: [
+    // 10:25 PM IST -> ACCEPTED
+    { id: "st_ok", page_id: "p_clubx", posted_at: "2026-12-29T16:55:00.000Z", permalink: null, first_seen_at: "" },
+    // 10:31 PM IST -> REJECTED (after 10:30 PM hard deadline)
+    { id: "st_late", page_id: "p_clubx", posted_at: "2026-12-29T17:01:00.000Z", permalink: null, first_seen_at: "" },
+  ],
+  media: [
+    // 10:20 PM IST -> ACCEPTED
+    { id: "r_ok", page_id: "p_clubx", media_product_type: "REELS", media_type: "VIDEO", posted_at: "2026-12-29T16:50:00.000Z", permalink: null, caption: null, first_seen_at: "" },
+    // 10:35 PM IST -> REJECTED
+    { id: "r_late", page_id: "p_clubx", media_product_type: "REELS", media_type: "VIDEO", posted_at: "2026-12-29T17:05:00.000Z", permalink: null, caption: null, first_seen_at: "" },
+  ],
+  snapshots: [],
+  startDateKey: "2026-12-29",
+  endDateKey: "2026-12-29",
+  todayKey: "2026-12-29",
+  timeZone: "Asia/Kolkata",
+  dailyCutoffHour: 22,
+  hardDeadlineTime: "22:30",
+  defaultStoryMin: 15,
+  defaultReelMin: 2,
+  includeToday: true,
+  cutoffPassedToday: true,
+});
+const dec29Rec = deadlineRejection.byPageDate.get("p_clubx:2026-12-29");
+assert.equal(dec29Rec?.stories_count, 1, "Only pre-10:30 PM story counts; 10:31 PM story rejected");
+assert.equal(dec29Rec?.reels_count, 1, "Only pre-10:30 PM reel counts; 10:35 PM reel rejected");
+assert.equal(dec29Rec?.status, "partial");
+
 verifyMemoryCache().then(() => {
-  console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10 PM cutoff, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, SQL migrations + RLS + Render blueprint checks, server TTL/singleflight cache, unified daily resolver, NULL preservation).");
+  console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10:00-10:30 PM auto-refresh & 10:30 PM hard deadline rejection, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, SQL migrations + RLS + Render blueprint checks, server TTL/singleflight cache, unified daily resolver, NULL preservation).");
 });

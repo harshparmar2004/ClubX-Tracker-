@@ -364,7 +364,8 @@ export async function syncSinglePage(
               config.timezone,
               config.day_grace_hours,
               now,
-              config.daily_cutoff_hour
+              config.daily_cutoff_hour,
+              config.manager_review_time
             )
           ) {
             candidateDateSet.add(dk);
@@ -382,7 +383,8 @@ export async function syncSinglePage(
             config.timezone,
             config.day_grace_hours,
             now,
-            config.daily_cutoff_hour
+            config.daily_cutoff_hour,
+            config.manager_review_time
           )
         ) {
           candidateDateSet.add(dk);
@@ -404,6 +406,7 @@ export async function syncSinglePage(
             dateKey: dk,
             timeZone: config.timezone,
             dailyCutoffHour: config.daily_cutoff_hour,
+            hardDeadlineTime: config.manager_review_time,
             graceHours: config.day_grace_hours,
             defaultStoryMin: config.default_story_min,
             defaultReelMin: config.default_reel_min,

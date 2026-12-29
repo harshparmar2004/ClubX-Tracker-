@@ -90,7 +90,8 @@ export async function GET(request: Request) {
   const { cutoff: todayCutoffUtc } = getDayComplianceWindowUtc(
     todayKey,
     config.timezone,
-    config.daily_cutoff_hour
+    config.daily_cutoff_hour,
+    config.manager_review_time
   );
   const cutoffPassedToday = now.getTime() >= todayCutoffUtc.getTime();
   const includesCurrentToday =
@@ -107,6 +108,7 @@ export async function GET(request: Request) {
     todayKey,
     timeZone: config.timezone,
     dailyCutoffHour: config.daily_cutoff_hour,
+    hardDeadlineTime: config.manager_review_time,
     defaultStoryMin: config.default_story_min,
     defaultReelMin: config.default_reel_min,
     defaultPostMin: config.default_post_min,
@@ -126,6 +128,7 @@ export async function GET(request: Request) {
         todayKey,
         timeZone: config.timezone,
         dailyCutoffHour: config.daily_cutoff_hour,
+        hardDeadlineTime: config.manager_review_time,
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,
         defaultPostMin: config.default_post_min,

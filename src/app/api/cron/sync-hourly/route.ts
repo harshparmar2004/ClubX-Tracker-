@@ -21,9 +21,15 @@ export async function GET(request: Request) {
     );
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const url = new URL(request.url);
+  const modeParam = url.searchParams.get("mode");
+  const mode = modeParam === "daily_live" ? "daily_live" : "full";
+  const jobName =
+    mode === "daily_live" ? "sync-deadline-window" : "sync-safety";
+
   const summary = await runHourlySyncJob({
-    mode: "full",
-    jobName: "sync-safety",
+    mode,
+    jobName,
   });
   await recordAuditLog(
     { role: "system", userId: null },
@@ -31,8 +37,8 @@ export async function GET(request: Request) {
       actor_email: "cron@pagetracker.system",
       action: "cron.sync_safety",
       target_type: "cron",
-      target_id: "sync-hourly",
-      summary: `Scheduled safety sync completed: ${summary.succeeded}/${summary.totalProcessed} pages synced (${summary.failed} failed).`,
+      target_id: jobName,
+      summary: `${mode === "daily_live" ? "10:00–10:30 PM auto-refresh" : "Scheduled safety"} sync completed: ${summary.succeeded}/${summary.totalProcessed} pages synced (${summary.failed} failed).`,
       ip_address: ip,
       ok: summary.failed === 0,
     }

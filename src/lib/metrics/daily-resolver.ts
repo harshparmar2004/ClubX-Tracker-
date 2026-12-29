@@ -48,6 +48,7 @@ export function resolveEffectiveDailyRecords(params: {
   todayKey: string;
   timeZone: string;
   dailyCutoffHour: number;
+  hardDeadlineTime?: string | null;
   defaultStoryMin: number;
   defaultReelMin: number;
   defaultPostMin?: number;
@@ -68,6 +69,7 @@ export function resolveEffectiveDailyRecords(params: {
     todayKey,
     timeZone,
     dailyCutoffHour,
+    hardDeadlineTime,
     defaultStoryMin,
     defaultReelMin,
     defaultPostMin = 0,
@@ -94,7 +96,12 @@ export function resolveEffectiveDailyRecords(params: {
     { startMs: number; cutoffMs: number; fullEndMs: number }
   >();
   for (const dk of allDates) {
-    const w = getDayComplianceWindowUtc(dk, timeZone, dailyCutoffHour);
+    const w = getDayComplianceWindowUtc(
+      dk,
+      timeZone,
+      dailyCutoffHour,
+      hardDeadlineTime
+    );
     windowByDate.set(dk, {
       startMs: w.start.getTime(),
       cutoffMs: w.cutoff.getTime(),

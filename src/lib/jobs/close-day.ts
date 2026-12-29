@@ -54,6 +54,7 @@ export async function computeDayForPage(params: {
   dateKey: string;
   timeZone: string;
   dailyCutoffHour?: number;
+  hardDeadlineTime?: string | null;
   graceHours: number;
   defaultStoryMin: number;
   defaultReelMin: number;
@@ -65,6 +66,7 @@ export async function computeDayForPage(params: {
     dateKey,
     timeZone,
     dailyCutoffHour = 24,
+    hardDeadlineTime,
     graceHours,
     defaultStoryMin,
     defaultReelMin,
@@ -75,7 +77,8 @@ export async function computeDayForPage(params: {
   const { start, cutoff: end } = getDayComplianceWindowUtc(
     dateKey,
     timeZone,
-    dailyCutoffHour
+    dailyCutoffHour,
+    hardDeadlineTime
   );
   const graceEnd = new Date(end.getTime() + graceHours * 3_600_000);
 
@@ -255,7 +258,8 @@ export async function runCloseDayJob(now = new Date()): Promise<{
       config.timezone,
       config.day_grace_hours,
       now,
-      config.daily_cutoff_hour
+      config.daily_cutoff_hour,
+      config.manager_review_time
     )
   );
 
@@ -307,6 +311,7 @@ export async function runCloseDayJob(now = new Date()): Promise<{
         dateKey,
         timeZone: config.timezone,
         dailyCutoffHour: config.daily_cutoff_hour,
+        hardDeadlineTime: config.manager_review_time,
         graceHours: config.day_grace_hours,
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,

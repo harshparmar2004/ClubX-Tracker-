@@ -1161,10 +1161,12 @@ function SettingsContent() {
             <div className="glow-edge-b flex flex-col gap-2 border-b border-border bg-surface-2 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h2 className="font-display text-[15px] font-bold tracking-tight text-fg">
-                  Daily Targets &amp; Posting Cutoff
+                  Daily Targets &amp; Hard Deadline
                 </h2>
                 <p className="mt-0.5 text-xs text-fg-muted">
-                  Configure daily posting minimums and deadline. Calendar month alignment, timezone, and background syncs run automatically in the backend.
+                  Auto-refreshes every 5 min between {formatHourLabel12h(dailyCutoffHour)} and{" "}
+                  {formatHourLabel12h(managerReviewTime)} IST, then locks permanently at{" "}
+                  {formatHourLabel12h(managerReviewTime)} IST (posts after the deadline are not accepted for today).
                 </p>
               </div>
               <span className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border border-primary-border bg-primary-soft px-3 py-1 text-[11px] font-semibold text-primary-light whitespace-nowrap sm:self-center">
@@ -1221,7 +1223,7 @@ function SettingsContent() {
 
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-fg">
-                    Daily Posting Cutoff
+                    Auto-Refresh Window Start
                   </label>
                   <select
                     disabled={!isAdmin}
@@ -1239,7 +1241,7 @@ function SettingsContent() {
 
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-fg">
-                    Manager Review Time
+                    Hard Daily Deadline &amp; Lock
                   </label>
                   <select
                     disabled={!isAdmin}

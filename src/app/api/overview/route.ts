@@ -13,6 +13,7 @@ import {
   listStories,
 } from "@/lib/db/repository";
 import { computeDayForPage } from "@/lib/jobs/close-day";
+import { ensureDeadlineSchedulerStarted } from "@/lib/jobs/deadline-scheduler";
 import {
   buildCumulativeMonthlyViewsSeries,
   computeMonthlyReelViews,
@@ -32,6 +33,7 @@ import {
 export async function GET() {
   const auth = await requireApiSession();
   if (!auth.ok) return auth.response;
+  ensureDeadlineSchedulerStarted();
 
   const [
     config,
@@ -87,6 +89,7 @@ export async function GET() {
     todayKey,
     timeZone: config.timezone,
     dailyCutoffHour: config.daily_cutoff_hour,
+    hardDeadlineTime: config.manager_review_time,
     defaultStoryMin: config.default_story_min,
     defaultReelMin: config.default_reel_min,
     defaultPostMin: config.default_post_min,
@@ -147,6 +150,7 @@ export async function GET() {
         dateKey: todayKey,
         timeZone: config.timezone,
         dailyCutoffHour: config.daily_cutoff_hour,
+        hardDeadlineTime: config.manager_review_time,
         graceHours: config.day_grace_hours,
         defaultStoryMin: config.default_story_min,
         defaultReelMin: config.default_reel_min,

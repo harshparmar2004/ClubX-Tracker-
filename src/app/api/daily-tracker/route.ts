@@ -11,6 +11,7 @@ import {
   listStories,
 } from "@/lib/db/repository";
 import { computeDayForPage } from "@/lib/jobs/close-day";
+import { ensureDeadlineSchedulerStarted } from "@/lib/jobs/deadline-scheduler";
 import {
   buildDayReelsLookup,
   buildLatestSnapshotMap,
@@ -24,6 +25,7 @@ import { classifyContentKind, isTrackableFeedMedia } from "@/lib/metrics/media";
 import {
   addDaysToDateKey,
   getActiveCycleWindow,
+  getDailyDeadlineState,
   getDayComplianceWindowUtc,
   getDayWindowUtc,
   listDateKeysBetween,
@@ -33,6 +35,7 @@ import {
 export async function GET(request: Request) {
   const auth = await requireApiSession();
   if (!auth.ok) return auth.response;
+  ensureDeadlineSchedulerStarted();
 
   const config = await getAppConfigPublic(auth.ctx);
   const now = new Date();
@@ -51,6 +54,12 @@ export async function GET(request: Request) {
   const detailPageId = url.searchParams.get("detailPageId");
   if (detailPageId) {
     const { start, end } = getDayWindowUtc(dateKey, config.timezone);
+    const { cutoff: hardDeadlineUtc } = getDayComplianceWindowUtc(
+      dateKey,
+      config.timezone,
+      config.daily_cutoff_hour,
+      config.manager_review_time
+    );
     const [stories, allDayMedia] = await Promise.all([
       listStories(auth.ctx, {
         pageId: detailPageId,
@@ -75,6 +84,7 @@ export async function GET(request: Request) {
     const enrichItem = (r: (typeof trackable)[number]) => ({
       ...r,
       content_kind: classifyContentKind(r),
+      after_deadline: new Date(r.posted_at).getTime() >= hardDeadlineUtc.getTime(),
       views: latest.get(r.id)?.views ?? null,
       reach: latest.get(r.id)?.reach ?? null,
       likes: latest.get(r.id)?.likes ?? null,
@@ -89,10 +99,17 @@ export async function GET(request: Request) {
     return NextResponse.json({
       dateKey,
       pageId: detailPageId,
-      stories: [...stories].sort(
-        (a, b) =>
-          new Date(a.posted_at).getTime() - new Date(b.posted_at).getTime()
-      ),
+      deadlineIso: hardDeadlineUtc.toISOString(),
+      stories: [...stories]
+        .sort(
+          (a, b) =>
+            new Date(a.posted_at).getTime() - new Date(b.posted_at).getTime()
+        )
+        .map((s) => ({
+          ...s,
+          after_deadline:
+            new Date(s.posted_at).getTime() >= hardDeadlineUtc.getTime(),
+        })),
       reels,
       posts,
     });
@@ -134,6 +151,7 @@ export async function GET(request: Request) {
     todayKey,
     timeZone: config.timezone,
     dailyCutoffHour: config.daily_cutoff_hour,
+    hardDeadlineTime: config.manager_review_time,
     defaultStoryMin: config.default_story_min,
     defaultReelMin: config.default_reel_min,
     defaultPostMin: config.default_post_min,
@@ -148,18 +166,26 @@ export async function GET(request: Request) {
   });
   const trailDates = listDateKeysBetween(trailStartKey, dateKey);
 
+  const deadlineState = getDailyDeadlineState({
+    dateKey,
+    timeZone: config.timezone,
+    dailyCutoffHour: config.daily_cutoff_hour,
+    hardDeadlineTime: config.manager_review_time,
+    now,
+  });
   const {
     start: dayStartUtc,
     cutoff: dayCutoffUtc,
   } = getDayComplianceWindowUtc(
     dateKey,
     config.timezone,
-    config.daily_cutoff_hour
+    config.daily_cutoff_hour,
+    config.manager_review_time
   );
   const lockUtc = new Date(
     dayCutoffUtc.getTime() + config.day_grace_hours * 3_600_000
   );
-  const cutoffPassed = now.getTime() >= dayCutoffUtc.getTime();
+  const cutoffPassed = deadlineState.cutoffPassed;
 
   const rows = await Promise.all(
     pages.map(async (page) => {
@@ -187,6 +213,7 @@ export async function GET(request: Request) {
           dateKey,
           timeZone: config.timezone,
           dailyCutoffHour: config.daily_cutoff_hour,
+          hardDeadlineTime: config.manager_review_time,
           graceHours: config.day_grace_hours,
           defaultStoryMin: config.default_story_min,
           defaultReelMin: config.default_reel_min,
@@ -311,10 +338,14 @@ export async function GET(request: Request) {
     defaultStoryMin: config.default_story_min,
     defaultReelMin: config.default_reel_min,
     dayWindow: {
+      phase: deadlineState.phase,
       startIso: dayStartUtc.toISOString(),
+      autoRefreshStartIso: deadlineState.autoRefreshStartIso,
       deadlineIso: dayCutoffUtc.toISOString(),
       lockIso: lockUtc.toISOString(),
-      msUntilDeadline: Math.max(0, dayCutoffUtc.getTime() - now.getTime()),
+      msUntilAutoRefresh: deadlineState.msUntilAutoRefresh,
+      msUntilDeadline: deadlineState.msUntilDeadline,
+      inAutoRefreshWindow: deadlineState.inAutoRefreshWindow,
       cutoffPassed,
     },
     cycle: {

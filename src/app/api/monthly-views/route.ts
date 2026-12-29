@@ -184,6 +184,7 @@ export async function GET(request: Request) {
     todayKey,
     timeZone: config.timezone,
     dailyCutoffHour: config.daily_cutoff_hour,
+    hardDeadlineTime: config.manager_review_time,
     defaultStoryMin: config.default_story_min,
     defaultReelMin: config.default_reel_min,
     defaultPostMin: config.default_post_min,

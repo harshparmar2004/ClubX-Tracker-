@@ -116,8 +116,13 @@ interface PublicLiveBoardData {
     totalDays: number;
   };
   dayWindow: {
+    phase?: "open" | "auto_refresh" | "closed";
+    inAutoRefreshWindow?: boolean;
     cutoffPassed: boolean;
+    msUntilAutoRefresh?: number;
     msUntilDeadline: number;
+    autoRefreshStartIso?: string;
+    deadlineIso?: string;
   };
   lastSyncedAt: string | null;
   summary: {
@@ -615,6 +620,21 @@ function CompanyBoardContent() {
     loadLive(selectedDate || undefined);
   }, [selectedDate, loadLive]);
 
+  // Auto-refresh live board every 30s during the 10:00–10:30 PM IST closing window
+  const boardInAutoRefresh = Boolean(
+    activeView === "live" &&
+      liveData?.isToday &&
+      liveData?.dayWindow?.inAutoRefreshWindow
+  );
+  useEffect(() => {
+    if (!boardInAutoRefresh) return;
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void loadLive(selectedDate || undefined, true);
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [boardInAutoRefresh, loadLive, selectedDate]);
+
   useEffect(() => {
     if (activeView === "history") {
       loadHistory(histYear, histMonth);
@@ -902,7 +922,7 @@ function CompanyBoardContent() {
                       <Clock className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
                       <span>
                         12:00 AM &ndash;{" "}
-                        {formatHourLabel12h(liveData.dailyCutoffHour)} IST
+                        {formatHourLabel12h(liveData.managerReviewTime || "22:30")} IST
                         &middot; {formatReadableDateKey(liveData.dateKey)}
                       </span>
                     </span>
@@ -914,6 +934,11 @@ function CompanyBoardContent() {
                     {liveData?.defaultStoryMin ?? 15} Stories +{" "}
                     {liveData?.defaultReelMin ?? 2} Reels
                   </strong>
+                  {liveData?.isToday && liveData?.dayWindow?.inAutoRefreshWindow
+                    ? ` · Auto-refreshing (${formatHourLabel12h(liveData.dailyCutoffHour)}–${formatHourLabel12h(liveData.managerReviewTime || "22:30")} IST)`
+                    : liveData?.isToday && liveData?.dayWindow?.cutoffPassed
+                      ? ` · Finalized at ${formatHourLabel12h(liveData.managerReviewTime || "22:30")} IST`
+                      : ""}
                   {liveData?.lastSyncedAt
                     ? ` · Updated ${formatRelativeTime(liveData.lastSyncedAt)}`
                     : ""}

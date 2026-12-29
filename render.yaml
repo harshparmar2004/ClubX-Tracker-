@@ -54,14 +54,14 @@ services:
       - key: CRON_SECRET
         generateValue: true
 
-  # 1. Hybrid 2x/day safety sync (12:01 PM IST & 10:01 PM IST -> 06:31 & 16:31 UTC)
-  #    Cuts background cron calls by 92% vs hourly while protecting 24h stories & 10 PM cutoff.
-  #    HR/managers trigger instant on-demand updates anytime via "Sync Live Updates" in Daily Tracker.
+  # 1. Midday full safety sync (12:01 PM IST -> 06:31 UTC)
+  #    Protects 24h stories and refreshes older archive reel insights without wasting hourly quota.
+  #    HR/managers can also trigger instant updates anytime before 10:30 PM via "Sync Live Updates".
   - type: cron
     name: pagetracker-sync-safety
     runtime: node
     region: singapore
-    schedule: "31 6,16 * * *"
+    schedule: "31 6 * * *"
     buildCommand: echo "Cron ready"
     startCommand: >
       node -e "fetch(process.env.APP_URL.replace(/\/$/, '') + '/api/cron/sync-hourly', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.CRON_SECRET } }).then(async r => { console.log(r.status, await r.text()); if (!r.ok) process.exit(1); })"
@@ -77,15 +77,39 @@ services:
           name: pagetracker-web
           envVarKey: CRON_SECRET
 
-  # 2. Daily close & lock (:10 past every hour IST -> locks today at 10:10 PM IST before 10:30 PM manager check)
+  # 2. Final Window Auto-Refresh (10:00, 10:05, 10:10, 10:15, 10:20, 10:25 PM IST -> 16:30..16:55 UTC)
+  #    Automatically refreshes all active accounts every 5 minutes during the 10:00–10:30 PM IST closing window.
+  - type: cron
+    name: pagetracker-deadline-auto-refresh
+    runtime: node
+    region: singapore
+    schedule: "30,35,40,45,50,55 16 * * *"
+    buildCommand: echo "Cron ready"
+    startCommand: >
+      node -e "fetch(process.env.APP_URL.replace(/\/$/, '') + '/api/cron/sync-hourly?mode=daily_live', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.CRON_SECRET } }).then(async r => { console.log(r.status, await r.text()); if (!r.ok) process.exit(1); })"
+    envVars:
+      - key: APP_URL
+        fromService:
+          type: web
+          name: pagetracker-web
+          envVarKey: NEXT_PUBLIC_APP_URL
+      - key: CRON_SECRET
+        fromService:
+          type: web
+          name: pagetracker-web
+          envVarKey: CRON_SECRET
+
+  # 3. Hard Deadline Final Capture & Day Lock (10:30 PM IST -> 17:00 UTC)
+  #    Runs one final live capture at 10:30 PM IST and permanently locks today's daily_records.
+  #    Posts after 10:30 PM IST are never counted toward today's task.
   - type: cron
     name: pagetracker-close-day
     runtime: node
     region: singapore
-    schedule: "40 * * * *"
+    schedule: "0 17 * * *"
     buildCommand: echo "Cron ready"
     startCommand: >
-      node -e "fetch(process.env.APP_URL.replace(/\/$/, '') + '/api/cron/close-day', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.CRON_SECRET } }).then(async r => { console.log(r.status, await r.text()); if (!r.ok) process.exit(1); })"
+      node -e "fetch(process.env.APP_URL.replace(/\/$/, '') + '/api/cron/close-day?finalSync=1', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.CRON_SECRET } }).then(async r => { console.log(r.status, await r.text()); if (!r.ok) process.exit(1); })"
     envVars:
       - key: APP_URL
         fromService:

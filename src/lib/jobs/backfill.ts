@@ -132,6 +132,7 @@ export async function runAdminBackfill(
     dateKey: params.dateKey,
     timeZone: config.timezone,
     dailyCutoffHour: config.daily_cutoff_hour,
+    hardDeadlineTime: config.manager_review_time,
     graceHours: config.day_grace_hours,
     defaultStoryMin: config.default_story_min,
     defaultReelMin: config.default_reel_min,

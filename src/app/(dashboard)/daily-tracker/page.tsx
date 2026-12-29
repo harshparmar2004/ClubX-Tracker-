@@ -106,10 +106,14 @@ interface DailyTrackerData {
   defaultStoryMin?: number;
   defaultReelMin?: number;
   dayWindow: {
+    phase?: "open" | "auto_refresh" | "closed";
     startIso: string;
+    autoRefreshStartIso?: string;
     deadlineIso: string;
     lockIso: string;
+    msUntilAutoRefresh?: number;
     msUntilDeadline: number;
+    inAutoRefreshWindow?: boolean;
     cutoffPassed?: boolean;
   };
   cycle: {
@@ -329,10 +333,6 @@ export default function DailyTrackerPage() {
     }
   }, []);
 
-  useEffect(() => {
-    load(selectedDate || undefined, false);
-  }, [selectedDate, load]);
-
   const fetchFleetSyncStatus = useCallback(async (): Promise<SyncJobState | null> => {
     try {
       const res = await fetch("/api/sync-all", { cache: "no-store" });
@@ -344,6 +344,50 @@ export default function DailyTrackerPage() {
       return null;
     }
   }, []);
+
+  useEffect(() => {
+    load(selectedDate || undefined, false);
+  }, [selectedDate, load]);
+
+  // Between 10:00 PM and 10:30 PM IST (final auto-refresh window), refresh Today automatically
+  // every 30s (and sync status) so live uploads appear hands-free right up to the 10:30 PM lock.
+  const isTodayAutoRefreshWindow = Boolean(
+    data?.isToday && data?.dayWindow?.inAutoRefreshWindow
+  );
+  const isTodayBeforeClose = Boolean(
+    data?.isToday && !data?.dayWindow?.cutoffPassed
+  );
+  useEffect(() => {
+    if (!isTodayAutoRefreshWindow) return;
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      invalidateClientCache("/api/daily-tracker");
+      void load(selectedDate || undefined, true);
+      void fetchFleetSyncStatus();
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [isTodayAutoRefreshWindow, load, selectedDate, fetchFleetSyncStatus]);
+
+  // Auto-transition UI right when the clock crosses 10:00 PM (auto-refresh start) or 10:30 PM (hard deadline)
+  const nextBoundaryMs = data?.isToday
+    ? data.dayWindow?.inAutoRefreshWindow
+      ? data.dayWindow.msUntilDeadline
+      : !data.dayWindow?.cutoffPassed &&
+          (data.dayWindow?.msUntilAutoRefresh ?? 0) > 0
+        ? data.dayWindow.msUntilAutoRefresh
+        : 0
+    : 0;
+  useEffect(() => {
+    if (!isTodayBeforeClose || !nextBoundaryMs || nextBoundaryMs > 4 * 3_600_000) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      invalidateClientCache("/api/daily-tracker");
+      void load(selectedDate || undefined, true);
+      void fetchFleetSyncStatus();
+    }, nextBoundaryMs + 1500);
+    return () => clearTimeout(timer);
+  }, [isTodayBeforeClose, nextBoundaryMs, load, selectedDate, fetchFleetSyncStatus]);
 
   // Load initial sync state on mount (auto-attaches if a sync is already running)
   useEffect(() => {
@@ -705,7 +749,7 @@ export default function DailyTrackerPage() {
     const text = buildDailyBehindReport({
       dateKey: data.dateKey,
       timezone: data.timezone,
-      cutoffLabel: formatHourLabel12h(data.dailyCutoffHour ?? 22),
+      cutoffLabel: formatHourLabel12h(data.managerReviewTime ?? "22:30"),
       rows: filteredRows.map((r) => ({
         city_name: r.city_name,
         username: r.username,
@@ -763,14 +807,23 @@ export default function DailyTrackerPage() {
         badges={
           data.isToday ? (
             data.dayWindow?.cutoffPassed ? (
-              <span className="glow-border glow-success inline-flex items-center gap-1 rounded-md border border-success-border bg-success-soft px-2 py-0.5 text-[10.5px] font-semibold text-success">
+              <span className="glow-border glow-danger inline-flex items-center gap-1 rounded-md border border-danger-border bg-danger-soft px-2 py-0.5 text-[10.5px] font-semibold text-danger">
                 <Lock className="h-3 w-3" />
-                Cutoff Reached ({formatHourLabel12h(data.dailyCutoffHour ?? 22)})
+                Deadline Closed ({formatHourLabel12h(data.managerReviewTime ?? "22:30")})
+              </span>
+            ) : data.dayWindow?.inAutoRefreshWindow ? (
+              <span className="glow-border glow-warning inline-flex items-center gap-1 rounded-md border border-warning-border bg-warning-soft px-2 py-0.5 text-[10.5px] font-semibold text-warning tabular-nums">
+                <RefreshCw className="h-3 w-3 animate-spin" />
+                Auto-Refresh ({formatHourLabel12h(data.dailyCutoffHour ?? 22)}–
+                {formatHourLabel12h(data.managerReviewTime ?? "22:30")})
+                {data.dayWindow?.msUntilDeadline !== undefined
+                  ? ` · ${formatCountdown(data.dayWindow.msUntilDeadline)}`
+                  : ""}
               </span>
             ) : (
               <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold text-fg-muted tabular-nums">
                 <Clock className="h-3 w-3 text-primary-light" />
-                Cutoff {formatHourLabel12h(data.dailyCutoffHour ?? 22)}
+                Deadline {formatHourLabel12h(data.managerReviewTime ?? "22:30")}
                 {data.dayWindow?.msUntilDeadline !== undefined
                   ? ` · ${formatCountdown(data.dayWindow.msUntilDeadline)}`
                   : ""}
@@ -787,9 +840,10 @@ export default function DailyTrackerPage() {
           <>
             {data.defaultStoryMin ?? 15} stories + {data.defaultReelMin ?? 2}{" "}
             {(data.defaultReelMin ?? 2) === 1 ? "reel" : "reels"} &middot; 12 AM–
-            {formatHourLabel12h(data.dailyCutoffHour ?? 22)}{" "}
+            {formatHourLabel12h(data.managerReviewTime ?? "22:30")}{" "}
             {data.timezone === "Asia/Kolkata" ? "IST" : data.timezone} &middot;
-            Review {formatHourLabel12h(data.managerReviewTime ?? "22:30")}
+            Auto-refresh {formatHourLabel12h(data.dailyCutoffHour ?? 22)}–
+            {formatHourLabel12h(data.managerReviewTime ?? "22:30")}
             {data.cycle?.label ? ` · ${data.cycle.label}` : ""}
           </>
         }
@@ -798,29 +852,48 @@ export default function DailyTrackerPage() {
             {data.isAdmin && (
               <button
                 type="button"
-                disabled={startingFleetSync || fleetSync?.status === "running"}
+                disabled={
+                  startingFleetSync ||
+                  fleetSync?.status === "running" ||
+                  Boolean(data.isToday && data.dayWindow?.cutoffPassed)
+                }
                 onClick={() => handleStartLiveSync(false)}
                 title={
-                  fleetSync?.lastSyncedAt
-                    ? `Last synced ${formatRelativeTime(fleetSync.lastSyncedAt)} · Pulls live stories, new reels, and fresh views across all connected pages`
-                    : "Pull live stories, new reels, and fresh views across all connected pages"
+                  data.isToday && data.dayWindow?.cutoffPassed
+                    ? `Daily deadline (${formatHourLabel12h(data.managerReviewTime ?? "22:30")} IST) has passed. Today's tasks are locked and no further updates are accepted until 12:00 AM IST.`
+                    : fleetSync?.lastSyncedAt
+                      ? `Last synced ${formatRelativeTime(fleetSync.lastSyncedAt)} · Pulls live stories, new reels, and fresh views across all connected pages`
+                      : "Pull live stories, new reels, and fresh views across all connected pages"
                 }
-                className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                  data.isToday && data.dayWindow?.cutoffPassed
+                    ? "btn-secondary-dark cursor-not-allowed opacity-60"
+                    : "btn-primary-gradient"
+                }`}
               >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${
-                    startingFleetSync || fleetSync?.status === "running"
-                      ? "animate-spin"
-                      : ""
-                  }`}
-                />
-                {fleetSync?.status === "running"
-                  ? `Syncing ${fleetSync.completedPages}/${fleetSync.totalPages || "..."}`
-                  : startingFleetSync
-                    ? "Starting..."
-                    : fleetSync && fleetSync.cooldownRemainingSeconds > 0
-                      ? `Sync Live (${fleetSync.cooldownRemainingSeconds}s)`
-                      : "Sync Live"}
+                {data.isToday && data.dayWindow?.cutoffPassed ? (
+                  <>
+                    <Lock className="h-3.5 w-3.5" />
+                    Closed at {formatHourLabel12h(data.managerReviewTime ?? "22:30")}
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        startingFleetSync || fleetSync?.status === "running"
+                          ? "animate-spin"
+                          : ""
+                      }`}
+                    />
+                    {fleetSync?.status === "running"
+                      ? `Syncing ${fleetSync.completedPages}/${fleetSync.totalPages || "..."}`
+                      : startingFleetSync
+                        ? "Starting..."
+                        : fleetSync && fleetSync.cooldownRemainingSeconds > 0
+                          ? `Sync Live (${fleetSync.cooldownRemainingSeconds}s)`
+                          : "Sync Live"}
+                  </>
+                )}
               </button>
             )}
             <div className="inline-flex items-center gap-1">
