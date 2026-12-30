@@ -5,6 +5,7 @@ import {
   CalendarCheck,
   CalendarRange,
   Film,
+  GitCompareArrows,
   History,
   LayoutDashboard,
   LogOut,
@@ -42,6 +43,8 @@ function getPrefetchApiUrl(href: string): string | null {
       return "/api/pages";
     case "/monthly-views":
       return `/api/monthly-views?year=${y}&month=${m}`;
+    case "/compare":
+      return `/api/compare?range=month&year=${y}&month=${m}`;
     case "/history":
       return `/api/history?year=${y}&month=${m}`;
     case "/reels":
@@ -59,6 +62,7 @@ function getFallbackRouteTitle(pathname: string): string {
   if (pathname.startsWith("/pages/")) return "Weekly Report";
   if (pathname.startsWith("/pages")) return "Weekly Tracking";
   if (pathname.startsWith("/monthly-views")) return "Monthly Views & Growth";
+  if (pathname.startsWith("/compare")) return "Page Comparison";
   if (pathname.startsWith("/history/report/")) return "Page Report";
   if (pathname.startsWith("/history")) return "History";
   if (pathname.startsWith("/reels")) return "Reel Analytics";
@@ -92,6 +96,7 @@ const NAV_GROUPS = [
     title: "Analytics",
     items: [
       { href: "/monthly-views", label: "Monthly Views", icon: TrendingUp },
+      { href: "/compare", label: "Compare Pages", icon: GitCompareArrows },
       { href: "/history", label: "History", icon: History },
       { href: "/reels", label: "Reel Analytics", icon: Film },
     ],
