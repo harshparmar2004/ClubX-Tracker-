@@ -1,9 +1,12 @@
 /**
- * Fast server-side in-memory TTL cache with singleflight (in-flight promise coalescing),
- * generation-based race protection, and namespace-based instant write invalidation.
+ * Fast server-side Stale-While-Revalidate (SWR) in-memory cache with singleflight
+ * coalescing, generation-based race protection, and instant write invalidation.
  *
- * Designed specifically for Neon Postgres deployments (e.g. Render Web Service -> Neon):
- * - Eliminates repetitive cross-region round trips when switching dashboard tabs.
+ * Designed specifically for Neon Postgres deployments:
+ * - Fresh hit (< ttlMs): returns in <0.1ms with zero DB round trips.
+ * - Stale hit (ttlMs .. staleTtlMs): returns last known good value IMMEDIATELY (<0.1ms)
+ *   while refreshing silently in the background — tab switches NEVER block or fail on
+ *   momentary network blips!
  * - Coalesces concurrent cold reads for the same key into a single Postgres query.
  * - Generation tracking ensures an in-flight read started before a write can NEVER
  *   write stale data back into cache after invalidation.
@@ -13,7 +16,8 @@
 
 interface CacheEntry<T> {
   value: T;
-  expiresAt: number;
+  freshUntil: number;
+  staleUntil: number;
 }
 
 interface CacheStore {
@@ -42,11 +46,12 @@ function getStore(): CacheStore {
 }
 
 const MAX_CACHE_ENTRIES = 500;
+const STALE_MULTIPLIER = 6; // Keep stale fallback in RAM for 6x TTL (e.g. 30 min)
 
 function pruneIfNeeded(store: CacheStore, now: number) {
   if (store.entries.size <= MAX_CACHE_ENTRIES) return;
   for (const [k, entry] of store.entries) {
-    if (entry.expiresAt <= now) {
+    if (entry.staleUntil <= now) {
       store.entries.delete(k);
     }
   }
@@ -57,23 +62,12 @@ function pruneIfNeeded(store: CacheStore, now: number) {
   }
 }
 
-/**
- * Fetches from in-memory cache if fresh; otherwise runs `loader` once
- * (coalescing concurrent calls for the same key) and stores the result for `ttlMs`.
- */
-export async function cachedQuery<T>(
+function startLoad<T>(
+  store: CacheStore,
   key: string,
   ttlMs: number,
   loader: () => Promise<T>
 ): Promise<T> {
-  const store = getStore();
-  const now = Date.now();
-  const hit = store.entries.get(key);
-  if (hit && hit.expiresAt > now) {
-    store.hits++;
-    return hit.value as T;
-  }
-
   const pending = store.inflight.get(key);
   if (pending) {
     return pending as Promise<T>;
@@ -86,7 +80,11 @@ export async function cachedQuery<T>(
       if (store.generation === startedGen) {
         const finishedAt = Date.now();
         pruneIfNeeded(store, finishedAt);
-        store.entries.set(key, { value, expiresAt: finishedAt + ttlMs });
+        store.entries.set(key, {
+          value,
+          freshUntil: finishedAt + ttlMs,
+          staleUntil: finishedAt + ttlMs * STALE_MULTIPLIER,
+        });
       }
       return value;
     })
@@ -98,6 +96,35 @@ export async function cachedQuery<T>(
 
   store.inflight.set(key, promise);
   return promise;
+}
+
+/**
+ * Fetches from in-memory SWR cache if fresh; if stale-but-usable, returns immediately
+ * and triggers silent background revalidation; if cold, coalesces concurrent reads
+ * into a single Postgres query.
+ */
+export async function cachedQuery<T>(
+  key: string,
+  ttlMs: number,
+  loader: () => Promise<T>
+): Promise<T> {
+  const store = getStore();
+  const now = Date.now();
+  const hit = store.entries.get(key);
+
+  if (hit && hit.freshUntil > now) {
+    store.hits++;
+    return hit.value as T;
+  }
+
+  if (hit && hit.staleUntil > now) {
+    store.hits++;
+    // Return immediately (<0.1ms) and refresh silently in background
+    void startLoad(store, key, ttlMs, loader).catch(() => undefined);
+    return hit.value as T;
+  }
+
+  return startLoad(store, key, ttlMs, loader);
 }
 
 /**

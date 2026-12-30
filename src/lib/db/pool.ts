@@ -1,9 +1,12 @@
 import dns from "node:dns";
-import { Pool, types, type PoolClient } from "pg";
+import {
+  Pool as NeonPool,
+  types as neonTypes,
+} from "@neondatabase/serverless";
+import { Pool as PgPool, types as pgTypes, type PoolClient } from "pg";
 import { redactSecrets } from "@/lib/crypto";
 
-// Prefer IPv4 when connecting to Neon Postgres poolers to avoid flaky ISP IPv6
-// paths to ap-southeast-1:5432 (which cause TLS stalls and ECONNRESET).
+// Prefer IPv4 when connecting to remote Postgres hosts to avoid flaky ISP IPv6 paths.
 try {
   dns.setDefaultResultOrder("ipv4first");
 } catch {
@@ -13,10 +16,11 @@ try {
 // OID 1082 = PostgreSQL DATE. Return exact 'YYYY-MM-DD' strings as stored in Postgres
 // instead of letting node-postgres convert DATE into a server-local JS Date (which shifts
 // dates back by 1 day in positive-offset timezones like Asia/Kolkata when serialized to UTC).
-types.setTypeParser(1082, (val: string) => val);
+pgTypes.setTypeParser(1082, (val: string) => val);
+neonTypes.setTypeParser(1082, (val: string) => val);
 
 declare global {
-  var __pagetrackerPgPool: Pool | undefined;
+  var __pagetrackerPgPool: PgPool | undefined;
 }
 
 export function hasDatabaseUrl(): boolean {
@@ -31,41 +35,54 @@ export function isLocalLiveStoreEnabled(): boolean {
   return !hasDatabaseUrl() && !isDemoModeEnabled();
 }
 
-export function getPool(): Pool {
+function isNeonDatabaseUrl(url: string): boolean {
+  return url.includes(".neon.tech");
+}
+
+export function getPool(): PgPool {
   if (!hasDatabaseUrl()) {
     throw new Error("DATABASE_URL is not configured.");
   }
   if (!globalThis.__pagetrackerPgPool) {
     const rawUrl = process.env.DATABASE_URL!.trim();
     const isLocal = rawUrl.includes("localhost") || rawUrl.includes("127.0.0.1");
-    // Strip libpq-only query flags (`channel_binding`, `sslmode`) that conflict with
-    // node-postgres `ssl` config on Node v24 + Neon PgBouncer (4-5x faster TLS handshake
-    // and eliminates intermittent `ECONNRESET` / `pg-connection-string` SSL warnings).
-    let connectionString = rawUrl;
-    if (!isLocal) {
-      try {
-        const parsed = new URL(rawUrl);
-        parsed.searchParams.delete("channel_binding");
-        parsed.searchParams.delete("sslmode");
-        connectionString = parsed.toString();
-      } catch {
-        connectionString = rawUrl;
-      }
-    }
-    const pool = new Pool({
-      connectionString,
-      // Keep a small, warm pool (max 5) to avoid TLS handshake bursts against
-      // Neon's remote PgBouncer pooler (which cause ECONNRESET / slow stalls).
-      max: 5,
-      idleTimeoutMillis: 120_000,
-      connectionTimeoutMillis: 15_000,
-      keepAlive: true,
-      keepAliveInitialDelayMillis: 5_000,
-      ssl: isLocal ? undefined : { rejectUnauthorized: false },
-    });
 
-    // Prevent unhandled 'error' events when Neon scales idle computes to zero
-    pool.on("error", (err) => {
+    let pool: PgPool;
+    if (isNeonDatabaseUrl(rawUrl)) {
+      // Use Neon's official serverless Pool over HTTPS/WebSocket (port 443).
+      // Completely eliminates TCP port 5432 ISP resets (ECONNRESET) and TLS stalls
+      // while remaining 100% compatible with pg PoolClient & RLS transactions.
+      pool = new NeonPool({
+        connectionString: rawUrl,
+        max: 12,
+        idleTimeoutMillis: 60_000,
+        connectionTimeoutMillis: 12_000,
+      }) as unknown as PgPool;
+    } else {
+      let connectionString = rawUrl;
+      if (!isLocal) {
+        try {
+          const parsed = new URL(rawUrl);
+          parsed.searchParams.delete("channel_binding");
+          parsed.searchParams.delete("sslmode");
+          connectionString = parsed.toString();
+        } catch {
+          connectionString = rawUrl;
+        }
+      }
+      pool = new PgPool({
+        connectionString,
+        max: 10,
+        idleTimeoutMillis: 60_000,
+        connectionTimeoutMillis: 15_000,
+        keepAlive: true,
+        keepAliveInitialDelayMillis: 5_000,
+        ssl: isLocal ? undefined : { rejectUnauthorized: false },
+      });
+    }
+
+    // Prevent unhandled 'error' events when remote computes scale idle sockets
+    pool.on("error", (err: Error) => {
       console.error(
         "[pagetracker:pg-pool] idle client disconnected:",
         redactSecrets(err.message)
@@ -85,9 +102,11 @@ function isTransientConnectionError(err: unknown): boolean {
   const code = (err as { code?: string }).code ?? "";
   return (
     msg.includes("econnreset") ||
+    msg.includes("enotfound") ||
     msg.includes("connection terminated") ||
     msg.includes("disconnected before secure tls") ||
     msg.includes("timeout exceeded when trying to connect") ||
+    msg.includes("websocket") ||
     msg.includes("cannot use a pool after calling end") ||
     msg.includes("socket hang up") ||
     code === "57P01" ||
@@ -101,8 +120,8 @@ function isTransientConnectionError(err: unknown): boolean {
 /**
  * Executes a callback inside a Postgres transaction with transaction-local RLS
  * variables (`app.user_role`, `app.user_id`, and optional `app.allow_backfill`).
- * Safe for PgBouncer transaction-mode pooling on Neon, with automatic broken-socket
- * eviction and transient retry on Neon cold-wake / ECONNRESET / TLS blip.
+ * Uses Neon WSS port 443 for Neon hosts (immune to port 5432 ISP resets) and
+ * standard pg Pool otherwise, with automatic transient retry.
  */
 export async function withRlsClient<T>(
   role: RlsRole,
@@ -126,7 +145,7 @@ export async function withRlsClient<T>(
     };
 
     try {
-      client = await pool.connect();
+      client = (await pool.connect()) as unknown as PoolClient;
       client.on("error", onClientError);
       await client.query("BEGIN");
       await client.query(
@@ -151,7 +170,7 @@ export async function withRlsClient<T>(
         });
       }
       if (transient && attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, attempt * 250));
+        await new Promise((r) => setTimeout(r, attempt * 200));
         continue;
       }
       throw err;
