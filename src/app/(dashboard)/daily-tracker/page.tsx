@@ -848,7 +848,89 @@ export default function DailyTrackerPage() {
           </>
         }
         actions={
-          <>
+          <div className="flex items-center gap-2">
+            {/* 1. Unified Seamless Date Stepper (single h-8 container) */}
+            <div className="inline-flex h-8 items-center rounded-lg border border-border-strong bg-surface-2 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, -1))}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
+                aria-label="Previous day"
+                title="Previous day"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span aria-hidden="true" className="h-4 w-px bg-border" />
+              <input
+                type="date"
+                max={data.todayKey}
+                value={data.dateKey}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                aria-label="Select date"
+                className="h-7 cursor-pointer rounded-md bg-transparent px-2 text-xs font-semibold tabular-nums text-fg focus:outline-none"
+              />
+              <span aria-hidden="true" className="h-4 w-px bg-border" />
+              <button
+                type="button"
+                disabled={data.isToday}
+                onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, 1))}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-35"
+                aria-label="Next day"
+                title="Next day"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+              {!data.isToday && (
+                <>
+                  <span aria-hidden="true" className="h-4 w-px bg-border" />
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate(data.todayKey)}
+                    className="ml-0.5 inline-flex h-7 items-center rounded-md bg-primary-soft px-2 text-[11px] font-semibold text-primary-light transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
+                  >
+                    Today
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* 2. Unified Secondary Utility Split-Bar (Copy Behind | CSV — exact h-8) */}
+            <div className="inline-flex h-8 items-center divide-x divide-border overflow-hidden rounded-lg border border-border-strong bg-surface-2 text-xs">
+              <button
+                type="button"
+                onClick={handleCopyBehindReport}
+                title="Copy WhatsApp / Slack follow-up message listing every page behind target"
+                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
+              >
+                {copiedBehind ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-success" />
+                    <span className="text-success">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-primary-light" />
+                    <span>Copy Behind</span>
+                    {scopedStats.partial + scopedStats.missed > 0 && (
+                      <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded bg-warning-soft px-1 text-[10px] font-bold tabular-nums text-warning">
+                        {scopedStats.partial + scopedStats.missed}
+                      </span>
+                    )}
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                title="Export daily checklist with saved live Reel links"
+                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>CSV</span>
+              </button>
+            </div>
+
+            {/* 3. Primary Sync Live CTA (exact h-8) */}
             {data.isAdmin && (
               <button
                 type="button"
@@ -865,7 +947,7 @@ export default function DailyTrackerPage() {
                       ? `Last synced ${formatRelativeTime(fleetSync.lastSyncedAt)} · Pulls live stories, new reels, and fresh views across all connected pages`
                       : "Pull live stories, new reels, and fresh views across all connected pages"
                 }
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold whitespace-nowrap ${
                   data.isToday && data.dayWindow?.cutoffPassed
                     ? "btn-secondary-dark cursor-not-allowed opacity-60"
                     : "btn-primary-gradient"
@@ -896,74 +978,7 @@ export default function DailyTrackerPage() {
                 )}
               </button>
             )}
-            <div className="inline-flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, -1))}
-                className="btn-secondary-dark rounded-lg p-1.5"
-                aria-label="Previous day"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <input
-                type="date"
-                max={data.todayKey}
-                value={data.dateKey}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="input-dark rounded-lg px-2 py-1 text-xs font-semibold tabular-nums"
-              />
-              <button
-                type="button"
-                disabled={data.isToday}
-                onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, 1))}
-                className="btn-secondary-dark rounded-lg p-1.5"
-                aria-label="Next day"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            {!data.isToday && (
-              <button
-                type="button"
-                onClick={() => setSelectedDate(data.todayKey)}
-                className="rounded-lg border border-primary-border bg-primary-soft px-2 py-1.5 text-xs font-semibold text-primary-light transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
-              >
-                Today
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handleCopyBehindReport}
-              title="Copy WhatsApp / Slack follow-up message listing every page behind target"
-              className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
-            >
-              {copiedBehind ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-success" />
-                  <span className="text-success">Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5 text-primary-light" />
-                  <span>Copy Behind</span>
-                  {scopedStats.partial + scopedStats.missed > 0 && (
-                    <span className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-warning">
-                      {scopedStats.partial + scopedStats.missed}
-                    </span>
-                  )}
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              title="Export daily checklist with saved live Reel links"
-              className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
-            >
-              <Download className="h-3.5 w-3.5" />
-              CSV
-            </button>
-          </>
+          </div>
         }
       />
 
