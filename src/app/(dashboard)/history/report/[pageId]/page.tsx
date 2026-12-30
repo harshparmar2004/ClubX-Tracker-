@@ -6,6 +6,8 @@ import {
   ArrowDownRight,
   ArrowLeft,
   ArrowUpRight,
+  Check,
+  Copy,
   Download,
   FileText,
 } from "lucide-react";
@@ -26,8 +28,10 @@ import { MetricCard } from "@/components/ui/MetricCard";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
 import { DailyStatusChip } from "@/components/ui/StatusChip";
+import { fetchJsonCached, getCachedJson } from "@/lib/cache/client-cache";
 import type { DailyRecord, DailyStatus, PageSafe } from "@/lib/db/types";
 import { formatCompact, formatNumber, formatPct } from "@/lib/format";
+import { buildPersonMonthlyReport } from "@/lib/format-report";
 import type { PageCycleMetrics } from "@/lib/metrics/analytics";
 
 interface ReportData {
@@ -130,17 +134,67 @@ function PageReportInner() {
   const [month, setMonth] = useState(
     Number(searchParams.get("month") || now.getMonth() + 1)
   );
-  const [data, setData] = useState<ReportData | null>(null);
+  const initialUrl = `/api/history/report?pageId=${encodeURIComponent(params.pageId)}&year=${year}&month=${month}`;
+  const [data, setData] = useState<ReportData | null>(() =>
+    getCachedJson<ReportData>(initialUrl)
+  );
   const [error, setError] = useState<string | null>(null);
+  const [copiedReport, setCopiedReport] = useState(false);
 
   useEffect(() => {
-    fetch(
-      `/api/history/report?pageId=${encodeURIComponent(params.pageId)}&year=${year}&month=${month}`
-    )
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("Report not found"))))
-      .then(setData)
-      .catch((e) => setError(e.message));
+    let active = true;
+    const url = `/api/history/report?pageId=${encodeURIComponent(params.pageId)}&year=${year}&month=${month}`;
+    const cached = getCachedJson<ReportData>(url);
+    if (cached) setData(cached);
+    fetchJsonCached<ReportData>(url, { staleMs: 30_000 })
+      .then((d) => {
+        if (!active) return;
+        setData(d);
+        setError(null);
+      })
+      .catch((e) => {
+        if (!active) return;
+        if (e instanceof Error && e.message.includes("401")) {
+          window.location.href = "/login";
+          return;
+        }
+        setError(e instanceof Error ? e.message : "Report not found");
+      });
+    return () => {
+      active = false;
+    };
   }, [params.pageId, year, month]);
+
+  const handleCopyMonthlyReport = async () => {
+    if (!data) return;
+    const text = buildPersonMonthlyReport({
+      cityName: data.page.city_name,
+      username: data.page.username,
+      ownerLabel: data.page.owner_label || "Unassigned",
+      cycleLabel: data.cycle.label,
+      startDateKey: data.cycle.startDateKey,
+      endDateKey: data.cycle.endDateKey,
+      storyMin: data.metrics.storyMin,
+      reelMin: data.metrics.reelMin,
+      completionPct: data.metrics.completionPct,
+      daysComplete: data.metrics.daysComplete,
+      daysPartial: data.metrics.daysPartial,
+      daysMissed: data.metrics.daysMissed,
+      countableDays: data.metrics.countableDays,
+      totalStories: data.metrics.totalStories,
+      totalReels: data.metrics.totalReels,
+      cycleReelViews: data.metrics.cycleReelViews,
+      avgViewsPerReel: data.metrics.avgViewsPerReel,
+      shortfallDays: data.shortfallDays,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedReport(true);
+      setTimeout(() => setCopiedReport(false), 2200);
+    } catch {
+      // ignore clipboard error
+    }
+  };
 
   const handleExportCsv = () => {
     if (!data) return;
@@ -302,62 +356,101 @@ function PageReportInner() {
             href="/history"
             aria-label="Back to History"
             title="Back to History"
-            className="btn-secondary-dark inline-flex h-8 w-8 items-center justify-center rounded-lg"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border-strong bg-surface-2 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
           </Link>
         }
-        title={`${page.city_name} — Page Report`}
+        title={`${page.city_name} — Monthly Report`}
         badges={
-          <span className="glow-border glow-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-fg-muted">
-            {cycle.label}
+          <span className="text-xs font-medium text-fg-muted tabular-nums">
+            ({cycle.label} · {cycle.startDateKey} to {cycle.endDateKey})
           </span>
         }
-        subtitle={`${page.username ? `@${page.username}` : "Unconnected"} · Owner: ${page.owner_label || "Unassigned"} · ${cycle.startDateKey} to ${cycle.endDateKey}`}
-        actions={
+        subtitle={
           <>
-            <select
-              value={month}
-              onChange={(e) => setMonth(Number(e.target.value))}
-              className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium"
-            >
-              {MONTHS.map((m, idx) => (
-                <option key={m} value={idx + 1}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            <select
-              value={year}
-              onChange={(e) => setYear(Number(e.target.value))}
-              className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium tabular-nums"
-            >
-              {[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map(
-                (y) => (
-                  <option key={y} value={y}>
-                    {y}
+            <span className="font-medium text-fg">
+              {page.owner_label || "Unassigned"}
+            </span>
+            {page.username ? ` · @${page.username}` : ""}
+            <span className="mx-1.5 text-fg-subtle">&middot;</span>
+            Target: {metrics.storyMin} Stories &amp; {metrics.reelMin}{" "}
+            {metrics.reelMin === 1 ? "Reel" : "Reels"}/day
+          </>
+        }
+        actions={
+          <div className="flex items-center gap-2">
+            {/* 1. Unified Month/Year Selector (exact h-8) */}
+            <div className="inline-flex h-8 items-center rounded-lg border border-border-strong bg-surface-2 px-1 text-xs">
+              <select
+                value={month}
+                aria-label="Month"
+                onChange={(e) => setMonth(Number(e.target.value))}
+                className="h-7 cursor-pointer rounded-md bg-transparent px-1.5 text-xs font-semibold text-fg hover:bg-surface-3 focus:outline-none"
+              >
+                {MONTHS.map((m, idx) => (
+                  <option key={m} value={idx + 1}>
+                    {m}
                   </option>
-                )
-              )}
-            </select>
+                ))}
+              </select>
+              <span aria-hidden="true" className="h-4 w-px bg-border" />
+              <select
+                value={year}
+                aria-label="Year"
+                onChange={(e) => setYear(Number(e.target.value))}
+                className="h-7 cursor-pointer rounded-md bg-transparent px-1.5 text-xs font-semibold tabular-nums text-fg hover:bg-surface-3 focus:outline-none"
+              >
+                {[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map(
+                  (y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  )
+                )}
+              </select>
+            </div>
 
+            {/* 2. Unified Split Utility Bar: Copy Report | PDF (exact h-8) */}
+            <div className="inline-flex h-8 items-center divide-x divide-border overflow-hidden rounded-lg border border-border-strong bg-surface-2 text-xs">
+              <button
+                type="button"
+                onClick={handleCopyMonthlyReport}
+                title={`Copy ${page.owner_label || page.city_name}'s full monthly report & shortfall list for WhatsApp / Slack`}
+                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
+              >
+                {copiedReport ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-success" />
+                    <span className="text-success">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-primary-light" />
+                    <span>Copy Report</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPdf}
+                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>PDF</span>
+              </button>
+            </div>
+
+            {/* 3. Primary Export CSV CTA (exact h-8) */}
             <button
               type="button"
               onClick={handleExportCsv}
-              className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
+              className="btn-primary-gradient inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
-              Export CSV
+              CSV
             </button>
-            <button
-              type="button"
-              onClick={handleExportPdf}
-              className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              Export PDF
-            </button>
-          </>
+          </div>
         }
       />
 

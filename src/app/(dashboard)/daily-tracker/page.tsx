@@ -41,6 +41,7 @@ import {
   fetchJsonCached,
   getCachedJson,
   invalidateClientCache,
+  setCachedJson,
 } from "@/lib/cache/client-cache";
 import type { ContentKind, DailyStatus, PageStatus, Story } from "@/lib/db/types";
 import {
@@ -297,6 +298,7 @@ export default function DailyTrackerPage() {
   } | null>(null);
 
   const pickerRef = useRef<HTMLDivElement>(null);
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -309,23 +311,31 @@ export default function DailyTrackerPage() {
   }, []);
 
   const load = useCallback(async (date?: string, force = false) => {
+    const seq = ++loadSeqRef.current;
     const qs = date ? `?date=${encodeURIComponent(date)}` : "";
     const url = `/api/daily-tracker${qs}`;
     if (!force) {
       const cached = getCachedJson<DailyTrackerData>(url);
       if (cached && Array.isArray(cached.rows)) {
         setData(cached);
-        if (!date && cached.dateKey) setSelectedDate(cached.dateKey);
       }
     }
     try {
       const d = await fetchJsonCached<Partial<DailyTrackerData>>(url, {
         force,
-        staleMs: 20_000,
+        staleMs: 25_000,
       });
+      if (seq !== loadSeqRef.current) return;
       if (!d || !Array.isArray(d.rows)) return;
-      setData(d as DailyTrackerData);
-      if (!date && d.dateKey) setSelectedDate(d.dateKey);
+      const typed = d as DailyTrackerData;
+      setData(typed);
+      // Mirror under canonical & explicit date keys so switching dates or tabs always hits cache
+      if (typed.dateKey) {
+        setCachedJson(`/api/daily-tracker?date=${encodeURIComponent(typed.dateKey)}`, typed);
+        if (typed.isToday) {
+          setCachedJson("/api/daily-tracker", typed);
+        }
+      }
     } catch (err) {
       if (err instanceof Error && err.message.includes("401")) {
         window.location.href = "/login";
@@ -333,17 +343,21 @@ export default function DailyTrackerPage() {
     }
   }, []);
 
-  const fetchFleetSyncStatus = useCallback(async (): Promise<SyncJobState | null> => {
-    try {
-      const res = await fetch("/api/sync-all", { cache: "no-store" });
-      if (!res.ok) return null;
-      const st = (await res.json()) as SyncJobState;
-      setFleetSync(st);
-      return st;
-    } catch {
-      return null;
-    }
-  }, []);
+  const fetchFleetSyncStatus = useCallback(
+    async (force = false): Promise<SyncJobState | null> => {
+      try {
+        const st = await fetchJsonCached<SyncJobState>("/api/sync-all", {
+          force,
+          staleMs: 5_000,
+        });
+        setFleetSync(st);
+        return st;
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     load(selectedDate || undefined, false);
@@ -407,7 +421,7 @@ export default function DailyTrackerPage() {
 
     if (curr !== "running") return;
     const id = setInterval(() => {
-      void fetchFleetSyncStatus();
+      void fetchFleetSyncStatus(true);
     }, 1000);
     return () => clearInterval(id);
   }, [fleetSync?.status, fetchFleetSyncStatus, load, selectedDate]);
@@ -865,7 +879,10 @@ export default function DailyTrackerPage() {
                 type="date"
                 max={data.todayKey}
                 value={data.dateKey}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setSelectedDate(v === data.todayKey ? "" : v);
+                }}
                 aria-label="Select date"
                 className="h-7 cursor-pointer rounded-md bg-transparent px-2 text-xs font-semibold tabular-nums text-fg focus:outline-none"
               />
@@ -873,7 +890,10 @@ export default function DailyTrackerPage() {
               <button
                 type="button"
                 disabled={data.isToday}
-                onClick={() => setSelectedDate(addDaysToDateKey(data.dateKey, 1))}
+                onClick={() => {
+                  const next = addDaysToDateKey(data.dateKey, 1);
+                  setSelectedDate(next >= data.todayKey ? "" : next);
+                }}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-35"
                 aria-label="Next day"
                 title="Next day"
@@ -885,7 +905,7 @@ export default function DailyTrackerPage() {
                   <span aria-hidden="true" className="h-4 w-px bg-border" />
                   <button
                     type="button"
-                    onClick={() => setSelectedDate(data.todayKey)}
+                    onClick={() => setSelectedDate("")}
                     className="ml-0.5 inline-flex h-7 items-center rounded-md bg-primary-soft px-2 text-[11px] font-semibold text-primary-light transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
                   >
                     Today

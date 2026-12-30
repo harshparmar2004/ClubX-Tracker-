@@ -292,12 +292,12 @@ function normalizeNullableNum(val: unknown): number | null {
 }
 
 const CACHE_TTL = {
-  config: 120_000,
-  profiles: 60_000,
-  pages: 60_000,
-  tracking: 45_000,
-  monthly: 120_000,
-  logs: 30_000,
+  config: 300_000,
+  profiles: 300_000,
+  pages: 300_000,
+  tracking: 300_000,
+  monthly: 300_000,
+  logs: 120_000,
 } as const;
 
 function makeFilterKey(

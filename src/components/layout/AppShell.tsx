@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   PageTopBarProvider,
   useHasPageTopBar,
@@ -128,6 +128,38 @@ export function AppShell({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [topBarEl, setTopBarEl] = useState<HTMLDivElement | null>(null);
+  const warmedRef = useRef(false);
+
+  // Gently warm core tab API caches sequentially after mount (never blasting concurrent
+  // cold Postgres queries!) so switching between Daily, Weekly, Overview & Compare is instant.
+  useEffect(() => {
+    if (warmedRef.current) return;
+    warmedRef.current = true;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = now.getMonth() + 1;
+      const warmUrls = [
+        "/api/daily-tracker",
+        "/api/pages",
+        "/api/overview",
+        `/api/compare?range=month&year=${y}&month=${m}`,
+      ];
+      for (const url of warmUrls) {
+        if (cancelled) break;
+        try {
+          await fetchJsonCached(url, { staleMs: 45_000 });
+        } catch {
+          // Non-fatal background warm-up
+        }
+      }
+    }, 600);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   const isActive = (href: string) => {
     if (href === "/") return pathname === "/";

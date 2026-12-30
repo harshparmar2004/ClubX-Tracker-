@@ -47,7 +47,7 @@ import type {
   PageSafe,
   Profile,
 } from "@/lib/db/types";
-import { invalidateClientCache } from "@/lib/cache/client-cache";
+import { fetchJsonCached, invalidateClientCache } from "@/lib/cache/client-cache";
 import { formatDateShort, formatRelativeTime } from "@/lib/format";
 import type { AccountPermissionsReport } from "@/lib/instagram/types";
 import { formatHourLabel12h } from "@/lib/metrics/timezone";
@@ -206,16 +206,29 @@ function SettingsContent() {
     window.location.href = "/login";
   };
 
-  const loadAll = useCallback(async () => {
-    invalidateClientCache();
+  const loadAll = useCallback(async (force = false) => {
+    if (force) {
+      invalidateClientCache();
+    }
     try {
       const [metaRes, pagesRes, teamRes, alertsRes] = await Promise.all([
-        fetch("/api/settings/meta-app").then((r) => r.json()),
-        fetch("/api/pages").then((r) => r.json()),
-        fetch("/api/settings/team").then((r) => r.json()),
-        fetch("/api/alerts?status=open")
-          .then((r) => (r.ok ? r.json() : { alerts: [] }))
-          .catch(() => ({ alerts: [] })),
+        fetchJsonCached<{ config: AppConfigPublic; isAdmin?: boolean }>(
+          "/api/settings/meta-app",
+          { force, staleMs: 20_000 }
+        ),
+        fetchJsonCached<{ pages?: EnrichedPage[] }>("/api/pages", {
+          force,
+          staleMs: 20_000,
+        }),
+        fetchJsonCached<{
+          profiles?: Profile[];
+          currentUserId?: string;
+          isAdmin?: boolean;
+        }>("/api/settings/team", { force, staleMs: 20_000 }),
+        fetchJsonCached<{ alerts?: Array<{ type?: keyof AlertRules }> }>(
+          "/api/alerts?status=open",
+          { force, staleMs: 20_000 }
+        ).catch(() => ({ alerts: [] })),
       ]);
 
       const cfg: AppConfigPublic = metaRes.config;
@@ -391,7 +404,7 @@ function SettingsContent() {
           : `Validated @${data.verified.username} (${data.verified.account_type}). Token encrypted & stored (expires ${formatDateShort(data.verified.expires_at)}).`,
       });
       setManualToken("");
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       setConnectFeedback({
         kind: "error",
@@ -412,7 +425,7 @@ function SettingsContent() {
       } else {
         showToast("success", `${page.city_name}: ${data.message}`);
       }
-      await loadAll();
+      await loadAll(true);
     } finally {
       setBusyPageAction(null);
     }
@@ -431,7 +444,7 @@ function SettingsContent() {
           `${page.city_name} synced: ${data.storiesSeen} stories seen (${data.storiesNew} new), ${data.reelsSnapshotted} reel snapshot(s).`
         );
       }
-      await loadAll();
+      await loadAll(true);
     } finally {
       setBusyPageAction(null);
     }
@@ -451,7 +464,7 @@ function SettingsContent() {
         "success",
         `${page.city_name} is now ${nextStatus}.`
       );
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : "Update failed");
     } finally {
@@ -468,7 +481,7 @@ function SettingsContent() {
       const res = await fetch(`/api/pages/${page.id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("Failed to remove page");
       showToast("success", `Removed ${page.city_name}.`);
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : "Delete failed");
     } finally {
@@ -489,7 +502,7 @@ function SettingsContent() {
       if (!res.ok) throw new Error(data.error || "Import failed");
       showToast("success", `Imported ${data.count} city page(s).`);
       setCsvDrawerOpen(false);
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : "Import failed");
     } finally {
@@ -542,7 +555,7 @@ function SettingsContent() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save sync rules");
       showToast("success", "Sync rules, minimums, and per-page targets saved.");
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : "Save failed");
     } finally {
@@ -595,7 +608,7 @@ function SettingsContent() {
           ? `Granted Super Admin access to ${count} email addresses.`
           : `Granted Super Admin access to ${data.profile.email}. They can now sign in on /login.`
       );
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       showToast(
         "error",
@@ -628,7 +641,7 @@ function SettingsContent() {
         "success",
         `Password updated for ${profile.email}. They can sign in immediately on /login.`
       );
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       showToast(
         "error",
@@ -652,7 +665,7 @@ function SettingsContent() {
     });
     if (res.ok) {
       showToast("success", `Revoked Super Admin access for ${profile.email}.`);
-      await loadAll();
+      await loadAll(true);
     } else {
       const d = await res.json();
       showToast("error", d.error || "Unable to revoke access");
@@ -2294,11 +2307,11 @@ function SettingsContent() {
         onClose={() => setEditingPage(null)}
         onSaved={async (msg) => {
           showToast("success", msg);
-          await loadAll();
+          await loadAll(true);
         }}
         onDeleted={async (msg) => {
           showToast("success", msg);
-          await loadAll();
+          await loadAll(true);
         }}
       />
 

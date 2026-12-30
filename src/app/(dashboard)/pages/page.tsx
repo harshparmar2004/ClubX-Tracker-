@@ -40,6 +40,7 @@ import { PageStatusChip } from "@/components/ui/StatusChip";
 import {
   fetchJsonCached,
   getCachedJson,
+  setCachedJson,
 } from "@/lib/cache/client-cache";
 import type { ContentKind, DailyStatus, PageSafe, Story } from "@/lib/db/types";
 import {
@@ -195,9 +196,8 @@ export default function WeeklyTrackingPage() {
     timezone?: string;
     endDateKey?: string;
   }>("/api/pages");
-  const [endDate, setEndDate] = useState<string>(
-    initialWeekly?.endDateKey || ""
-  );
+  // Keep endDate === "" when viewing the current week so URL stays canonical ("/api/pages")
+  const [endDate, setEndDate] = useState<string>("");
   const [pages, setPages] = useState<PageRow[] | null>(
     Array.isArray(initialWeekly?.pages) ? initialWeekly.pages : null
   );
@@ -272,7 +272,10 @@ export default function WeeklyTrackingPage() {
     return () => document.removeEventListener("mousedown", onOutside);
   }, []);
 
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async (targetEnd?: string) => {
+    const seq = ++loadSeqRef.current;
     const qs = targetEnd ? `?endDate=${encodeURIComponent(targetEnd)}` : "";
     const url = `/api/pages${qs}`;
     const cached = getCachedJson<{
@@ -291,7 +294,6 @@ export default function WeeklyTrackingPage() {
       setTodayKey(cached.todayKey || "");
       setIsCurrentWeek(Boolean(cached.isCurrentWeek));
       setTimezone(cached.timezone || "Asia/Kolkata");
-      if (!targetEnd && cached.endDateKey) setEndDate(cached.endDateKey);
     }
     try {
       const data = await fetchJsonCached<{
@@ -303,6 +305,7 @@ export default function WeeklyTrackingPage() {
         timezone?: string;
         endDateKey?: string;
       }>(url, { staleMs: 25_000 });
+      if (seq !== loadSeqRef.current) return;
       if (!data || !Array.isArray(data.pages)) return;
       setPages(data.pages);
       setLast7Dates(data.last7Dates || []);
@@ -310,8 +313,11 @@ export default function WeeklyTrackingPage() {
       setTodayKey(data.todayKey || "");
       setIsCurrentWeek(Boolean(data.isCurrentWeek));
       setTimezone(data.timezone || "Asia/Kolkata");
-      if (!targetEnd && data.endDateKey) {
-        setEndDate(data.endDateKey);
+      if (data.endDateKey) {
+        setCachedJson(`/api/pages?endDate=${encodeURIComponent(data.endDateKey)}`, data);
+        if (data.isCurrentWeek) {
+          setCachedJson("/api/pages", data);
+        }
       }
     } catch (err) {
       if (err instanceof Error && err.message.includes("401")) {
@@ -652,7 +658,7 @@ export default function WeeklyTrackingPage() {
   const shiftWeek = (deltaDays: number) => {
     const base = endDate || todayKey;
     const next = addDaysToDateKey(base, deltaDays);
-    setEndDate(next > todayKey ? todayKey : next);
+    setEndDate(next >= todayKey ? "" : next);
   };
 
   return (
@@ -710,7 +716,7 @@ export default function WeeklyTrackingPage() {
               <button
                 type="button"
                 disabled={isCurrentWeek}
-                onClick={() => setEndDate(todayKey)}
+                onClick={() => setEndDate("")}
                 className="inline-flex h-7 items-center rounded-md px-2.5 text-xs font-semibold text-fg transition-colors duration-150 hover:bg-surface-3 hover:text-primary-light disabled:hover:bg-transparent disabled:text-fg-muted whitespace-nowrap"
               >
                 {isCurrentWeek ? "Current Week" : "This Week"}

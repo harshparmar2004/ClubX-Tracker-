@@ -2,10 +2,11 @@
 
 import {
   ArrowLeft,
-  CalendarRange,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   ExternalLink,
   FileBarChart2,
@@ -17,7 +18,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -37,7 +38,13 @@ import {
   type DayReelLinkItem,
 } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
-import { DailyStatusChip, PageStatusChip } from "@/components/ui/StatusChip";
+import { DailyStatusChip } from "@/components/ui/StatusChip";
+import {
+  fetchJsonCached,
+  getCachedJson,
+  invalidateClientCache,
+} from "@/lib/cache/client-cache";
+import { buildPersonWeeklyReport } from "@/lib/format-report";
 import type {
   DailyStatus,
   PageSafe,
@@ -200,36 +207,53 @@ export default function PageWeeklyReportScreen() {
   const initialEndDate = searchParams.get("endDate") || "";
 
   const [endDate, setEndDate] = useState<string>(initialEndDate);
-  const [data, setData] = useState<PageWeeklyReportResponse | null>(null);
+  const initialUrl = `/api/pages/${id}${initialEndDate ? `?endDate=${encodeURIComponent(initialEndDate)}` : ""}`;
+  const [data, setData] = useState<PageWeeklyReportResponse | null>(() =>
+    getCachedJson<PageWeeklyReportResponse>(initialUrl)
+  );
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [copiedReport, setCopiedReport] = useState(false);
   const [backfillingDate, setBackfillingDate] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [section, setSection] = useState<"days" | "reels" | "stories" | "logs">(
     "days"
   );
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(
-    async (targetEndDate?: string) => {
+    async (targetEndDate?: string, force = false) => {
+      const seq = ++loadSeqRef.current;
       try {
         const effEnd = targetEndDate ?? endDate;
         const qs = effEnd ? `?endDate=${encodeURIComponent(effEnd)}` : "";
-        const res = await fetch(`/api/pages/${id}${qs}`, { cache: "no-store" });
-        if (res.status === 401) {
+        const url = `/api/pages/${id}${qs}`;
+        if (!force) {
+          const cached = getCachedJson<PageWeeklyReportResponse>(url);
+          if (cached) setData(cached);
+        }
+        const fresh = await fetchJsonCached<PageWeeklyReportResponse>(url, {
+          force,
+          staleMs: 25_000,
+        });
+        if (seq !== loadSeqRef.current) return;
+        setData(fresh);
+        setError(null);
+      } catch (e) {
+        if (e instanceof Error && e.message.includes("401")) {
           window.location.href = "/login";
           return;
         }
-        if (!res.ok) throw new Error("Page weekly report not found");
-        setData(await res.json());
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to load");
+        if (seq === loadSeqRef.current) {
+          setError(e instanceof Error ? e.message : "Failed to load");
+        }
       }
     },
     [id, endDate]
   );
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const handleSyncNow = async () => {
@@ -243,9 +267,55 @@ export default function PageWeeklyReportScreen() {
           ? `Synced ${d.storiesSeen} live stories (${d.storiesNew} new) and ${d.reelsSnapshotted} reel insight snapshot(s).`
           : `Sync failed: ${d.error}`
       );
-      await load();
+      invalidateClientCache();
+      await load(undefined, true);
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleCopyWeeklyReport = async () => {
+    if (!data) return;
+    const { page, week, monthly } = data;
+    const text = buildPersonWeeklyReport({
+      cityName: page.city_name,
+      username: page.username,
+      ownerLabel: page.owner_label || "Unassigned",
+      startDateKey: week.startDateKey,
+      endDateKey: week.endDateKey,
+      storyMin: page.effective_story_min,
+      reelMin: page.effective_reel_min,
+      completionPct: week.summary.completionPct,
+      daysComplete: week.summary.daysComplete,
+      daysPartial: week.summary.daysPartial,
+      daysMissed: week.summary.daysMissed,
+      countableDays: week.summary.countableDays,
+      storiesPosted: week.summary.storiesPosted,
+      storiesTarget: week.summary.storiesTarget,
+      reelsPosted: week.summary.reelsPosted,
+      reelsTarget: week.summary.reelsTarget,
+      monthlyLabel: monthly?.label,
+      monthlyViews: monthly?.totalViews ?? null,
+      days: week.days.map((d) => ({
+        date: d.date,
+        status: d.status,
+        stories_count: d.stories_count,
+        story_min: d.story_min,
+        reels_count: d.reels_count,
+        reel_min: d.reel_min,
+        posts_count: d.posts_count,
+        work_pct: d.work_pct,
+        reel_links: d.reels
+          .map((r) => r.permalink)
+          .filter((u): u is string => Boolean(u)),
+      })),
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedReport(true);
+      setTimeout(() => setCopiedReport(false), 2200);
+    } catch {
+      // ignore clipboard error
     }
   };
 
@@ -261,7 +331,8 @@ export default function PageWeeklyReportScreen() {
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || "Backfill failed");
       setBanner(d.note || `Backfilled ${date}.`);
-      await load();
+      invalidateClientCache();
+      await load(undefined, true);
     } catch (e) {
       setBanner(e instanceof Error ? e.message : "Backfill error");
     } finally {
@@ -366,83 +437,162 @@ export default function PageWeeklyReportScreen() {
             href="/pages"
             aria-label="Back to Weekly Tracking"
             title="Back to Weekly Tracking"
-            className="btn-secondary-dark inline-flex h-8 w-8 items-center justify-center rounded-lg"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border-strong bg-surface-2 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
           </Link>
         }
         title={`${page.city_name} — Weekly Report`}
         badges={
-          <>
-            <PageStatusChip status={page.status} />
-            {week.isCurrentWeek && <DailyStatusChip status={today.status} />}
-            <span className="hidden items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-fg-muted xl:inline-flex">
-              <CalendarRange className="h-3 w-3 text-primary" />
-              {week.startDateKey} to {week.endDateKey}
+          <span className="text-xs font-medium text-fg-muted tabular-nums">
+            ({week.startDateKey} to {week.endDateKey}
+            {" · "}
+            <span
+              className={
+                page.status === "active"
+                  ? "text-success"
+                  : page.status === "error"
+                    ? "text-danger"
+                    : "text-warning"
+              }
+            >
+              {page.status === "active"
+                ? "Active"
+                : page.status === "error"
+                  ? "Error"
+                  : "Paused"}
             </span>
+            {week.isCurrentWeek && (
+              <>
+                {" · Today: "}
+                <span
+                  className={
+                    today.status === "complete"
+                      ? "text-success"
+                      : today.status === "partial"
+                        ? "text-warning"
+                        : today.status === "missed"
+                          ? "text-danger"
+                          : "text-fg-muted"
+                  }
+                >
+                  {today.status === "complete"
+                    ? "Complete"
+                    : today.status === "partial"
+                      ? "Partial"
+                      : today.status === "missed"
+                        ? "Missed"
+                        : "Pending"}
+                </span>
+              </>
+            )}
+            )
+          </span>
+        }
+        subtitle={
+          <>
+            <span className="font-medium text-fg">
+              {page.owner_label || "Unassigned"}
+            </span>
+            {page.username ? ` · @${page.username}` : ""}
+            <span className="mx-1.5 text-fg-subtle">&middot;</span>
+            Target: {page.effective_story_min} Stories &amp;{" "}
+            {page.effective_reel_min}{" "}
+            {page.effective_reel_min === 1 ? "Reel" : "Reels"}/day
+            <span className="mx-1.5 text-fg-subtle">&middot;</span>
+            Synced {formatRelativeTime(page.last_sync_at)}
           </>
         }
-        subtitle={`${page.username ? `@${page.username}` : "Unconnected"} · ${page.owner_label || "Unassigned"} · Target ${page.effective_story_min} stories & ${page.effective_reel_min} ${page.effective_reel_min === 1 ? "reel" : "reels"}/day · Synced ${formatRelativeTime(page.last_sync_at)}`}
         actions={
-          <>
-            <div className="glow-border glow-1 inline-flex items-center rounded-lg border border-border-strong bg-surface-2 p-0.5 text-xs">
+          <div className="flex items-center gap-2">
+            {/* 1. Monthly Report button on the left side (exact h-8) */}
+            <Link
+              href={`/history/report/${page.id}`}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-surface-2 px-2.5 text-xs font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
+            >
+              <FileBarChart2 className="h-3.5 w-3.5 text-primary-light" />
+              <span>Monthly Report</span>
+            </Link>
+
+            {/* 2. Unified Seamless Week Stepper (exact h-8) */}
+            <div className="inline-flex h-8 items-center rounded-lg border border-border-strong bg-surface-2 p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => shiftWeek(-7)}
                 title="Previous 7 days"
-                className="rounded-md p-1 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
+                aria-label="Previous 7 days"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
+              <span aria-hidden="true" className="h-4 w-px bg-border" />
               <button
                 type="button"
+                disabled={week.isCurrentWeek}
                 onClick={() => setEndDate("")}
-                className="px-2 py-0.5 text-[11px] font-semibold text-fg transition-colors duration-150 hover:text-primary-light whitespace-nowrap"
+                className="inline-flex h-7 items-center rounded-md px-2.5 text-xs font-semibold text-fg transition-colors duration-150 hover:bg-surface-3 hover:text-primary-light disabled:hover:bg-transparent disabled:text-fg-muted whitespace-nowrap"
               >
-                {week.isCurrentWeek ? "Current Week" : "Jump to Current"}
+                {week.isCurrentWeek ? "Current Week" : "This Week"}
               </button>
+              <span aria-hidden="true" className="h-4 w-px bg-border" />
               <button
                 type="button"
                 disabled={week.isCurrentWeek}
                 onClick={() => shiftWeek(7)}
                 title="Next 7 days"
-                className="rounded-md p-1 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-35"
+                aria-label="Next 7 days"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-35"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            {data.isAdmin && (
+            {/* 3. Unified Split Utility Bar: Copy Report | Sync (exact h-8) */}
+            <div className="inline-flex h-8 items-center divide-x divide-border overflow-hidden rounded-lg border border-border-strong bg-surface-2 text-xs">
               <button
                 type="button"
-                disabled={syncing}
-                onClick={handleSyncNow}
-                className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+                onClick={handleCopyWeeklyReport}
+                title={`Copy ${page.owner_label || page.city_name}'s full 7-day tracking report (every day's count, shortfall & live links) for WhatsApp / Slack`}
+                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
               >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`}
-                />
-                {syncing ? "Syncing..." : "Sync"}
+                {copiedReport ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-success" />
+                    <span className="text-success">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-primary-light" />
+                    <span>Copy Report</span>
+                  </>
+                )}
               </button>
-            )}
+              {data.isAdmin && (
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={handleSyncNow}
+                  title="Sync latest stories, reels & views from Instagram"
+                  className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`}
+                  />
+                  <span>{syncing ? "Syncing..." : "Sync"}</span>
+                </button>
+              )}
+            </div>
 
+            {/* 4. Primary Export CSV CTA (exact h-8) */}
             <button
               type="button"
               onClick={handleExportWeeklyCsv}
-              className="btn-primary-gradient inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+              className="btn-primary-gradient inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
               CSV
             </button>
-
-            <Link
-              href={`/history/report/${page.id}`}
-              className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap"
-            >
-              <FileBarChart2 className="h-3.5 w-3.5" />
-              Monthly
-            </Link>
-          </>
+          </div>
         }
       />
 

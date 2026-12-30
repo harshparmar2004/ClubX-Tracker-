@@ -477,6 +477,22 @@ interface PagingEnvelope<T> {
   paging?: { next?: string };
 }
 
+function ensurePagingAuth(
+  nextUrl: string | undefined,
+  accessToken: string
+): string | undefined {
+  if (!nextUrl) return undefined;
+  try {
+    const parsed = new URL(nextUrl);
+    if (!parsed.searchParams.has("access_token")) {
+      parsed.searchParams.set("access_token", accessToken);
+    }
+    return parsed.toString();
+  } catch {
+    return nextUrl;
+  }
+}
+
 /**
  * Fetches all currently live stories from GET /{me|ig-id}/stories (24-hour visibility window).
  */
@@ -512,7 +528,7 @@ export async function fetchLiveStories(
         permalink: item.permalink ?? null,
       });
     }
-    nextUrl = page.paging?.next;
+    nextUrl = ensurePagingAuth(page.paging?.next, accessToken);
   }
 
   return results;
@@ -583,7 +599,7 @@ export async function fetchRecentMedia(
     }
 
     if (hitOlderThanSince) break;
-    nextUrl = page.paging?.next;
+    nextUrl = ensurePagingAuth(page.paging?.next, accessToken);
   }
 
   return results;
