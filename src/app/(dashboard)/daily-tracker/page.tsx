@@ -807,44 +807,44 @@ export default function DailyTrackerPage() {
         badges={
           data.isToday ? (
             data.dayWindow?.cutoffPassed ? (
-              <span className="glow-border glow-danger inline-flex items-center gap-1 rounded-md border border-danger-border bg-danger-soft px-2 py-0.5 text-[10.5px] font-semibold text-danger">
-                <Lock className="h-3 w-3" />
-                Deadline Closed ({formatHourLabel12h(data.managerReviewTime ?? "22:30")})
+              <span className="text-xs font-medium text-danger tabular-nums">
+                (Deadline Closed · {formatHourLabel12h(data.managerReviewTime ?? "22:30")})
               </span>
             ) : data.dayWindow?.inAutoRefreshWindow ? (
-              <span className="glow-border glow-warning inline-flex items-center gap-1 rounded-md border border-warning-border bg-warning-soft px-2 py-0.5 text-[10.5px] font-semibold text-warning tabular-nums">
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-warning tabular-nums">
                 <RefreshCw className="h-3 w-3 animate-spin" />
-                Auto-Refresh ({formatHourLabel12h(data.dailyCutoffHour ?? 22)}–
-                {formatHourLabel12h(data.managerReviewTime ?? "22:30")})
+                (Auto-Refresh ·{" "}
                 {data.dayWindow?.msUntilDeadline !== undefined
-                  ? ` · ${formatCountdown(data.dayWindow.msUntilDeadline)}`
-                  : ""}
+                  ? `${formatCountdown(data.dayWindow.msUntilDeadline)} to ${formatHourLabel12h(data.managerReviewTime ?? "22:30")}`
+                  : formatHourLabel12h(data.managerReviewTime ?? "22:30")}
+                )
               </span>
             ) : (
-              <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold text-fg-muted tabular-nums">
-                <Clock className="h-3 w-3 text-primary-light" />
-                Deadline {formatHourLabel12h(data.managerReviewTime ?? "22:30")}
+              <span className="text-xs font-medium text-fg-muted tabular-nums">
+                (Deadline {formatHourLabel12h(data.managerReviewTime ?? "22:30")}
                 {data.dayWindow?.msUntilDeadline !== undefined
                   ? ` · ${formatCountdown(data.dayWindow.msUntilDeadline)}`
                   : ""}
+                )
               </span>
             )
           ) : (
-            <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold text-fg-muted">
-              <Lock className="h-3 w-3 text-fg-subtle" />
-              Finalized Day
+            <span className="text-xs font-medium text-fg-muted">
+              (Finalized Day)
             </span>
           )
         }
         subtitle={
           <>
-            {data.defaultStoryMin ?? 15} stories + {data.defaultReelMin ?? 2}{" "}
-            {(data.defaultReelMin ?? 2) === 1 ? "reel" : "reels"} &middot; 12 AM–
+            Daily Target:{" "}
+            <span className="font-medium text-fg">
+              {data.defaultStoryMin ?? 15} Stories &amp; {data.defaultReelMin ?? 2}{" "}
+              {(data.defaultReelMin ?? 2) === 1 ? "Reel" : "Reels"}
+            </span>
+            <span className="mx-1.5 text-fg-subtle">&middot;</span>
+            Window: 12:00 AM &ndash;{" "}
             {formatHourLabel12h(data.managerReviewTime ?? "22:30")}{" "}
-            {data.timezone === "Asia/Kolkata" ? "IST" : data.timezone} &middot;
-            Auto-refresh {formatHourLabel12h(data.dailyCutoffHour ?? 22)}–
-            {formatHourLabel12h(data.managerReviewTime ?? "22:30")}
-            {data.cycle?.label ? ` · ${data.cycle.label}` : ""}
+            {data.timezone === "Asia/Kolkata" ? "IST" : data.timezone}
           </>
         }
         actions={
