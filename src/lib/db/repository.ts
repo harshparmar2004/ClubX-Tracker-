@@ -2248,16 +2248,15 @@ export async function getProfileAuthByEmail(
     return match ? toInternalProfile(match) : null;
   }
 
-  return cachedQuery(`profiles:email:${emailLower}`, CACHE_TTL.profiles, () =>
-    withRlsClient("system", null, async (client) => {
-      const res = await client.query(
-        "SELECT * FROM profiles WHERE LOWER(email) = $1 LIMIT 1",
-        [emailLower]
-      );
-      if (!res.rows[0]) return null;
-      return toInternalProfile(res.rows[0]);
-    })
-  );
+  // Always read auth credentials live from Postgres (never serve stale password_hash from SWR cache)
+  return withRlsClient("system", null, async (client) => {
+    const res = await client.query(
+      "SELECT * FROM profiles WHERE LOWER(email) = $1 LIMIT 1",
+      [emailLower]
+    );
+    if (!res.rows[0]) return null;
+    return toInternalProfile(res.rows[0]);
+  });
 }
 
 /**
