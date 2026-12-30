@@ -657,60 +657,70 @@ export default function WeeklyTrackingPage() {
 
   return (
     <div className="space-y-4">
-      {/* 1. Header + Week Navigation + View Switcher + CSV Export (unified 64px top navbar) */}
+      {/* 1. Header + Week Navigation + View Switcher + Actions (unified 64px top navbar) */}
       <PageHeaderBar
         title="Weekly Tracking"
         badges={
-          <>
-            <span className="glow-border glow-1 inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-fg-muted">
-              <CalendarRange className="h-3 w-3 text-primary" />
-              {rangeLabel}
-            </span>
+          <span className="text-xs font-medium text-fg-muted tabular-nums">
+            ({rangeLabel}
             {fleet7d.wowDelta !== null && (
-              <span
-                className={`inline-flex items-center gap-0.5 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold tabular-nums ${
-                  fleet7d.wowDelta >= 0
-                    ? "glow-chip-success border-success-border bg-success-soft text-success"
-                    : "glow-chip-danger border-danger-border bg-danger-soft text-danger"
-                }`}
-              >
-                {fleet7d.wowDelta >= 0 ? (
-                  <ArrowUpRight className="h-3 w-3" />
-                ) : (
-                  <ArrowDownRight className="h-3 w-3" />
-                )}
-                {fleet7d.wowDelta >= 0 ? "+" : ""}
-                {fleet7d.wowDelta}% vs prior week
-              </span>
+              <>
+                {" · "}
+                <span
+                  className={
+                    fleet7d.wowDelta > 0
+                      ? "text-success"
+                      : fleet7d.wowDelta < 0
+                        ? "text-danger"
+                        : "text-fg-muted"
+                  }
+                >
+                  {fleet7d.wowDelta >= 0 ? "+" : ""}
+                  {fleet7d.wowDelta}% vs prior week
+                </span>
+              </>
             )}
+            )
+          </span>
+        }
+        subtitle={
+          <>
+            7-Day Compliance:{" "}
+            <span className="font-medium text-fg">
+              {pages.length} {pages.length === 1 ? "Page" : "Pages"}
+            </span>
+            <span className="mx-1.5 text-fg-subtle">&middot;</span>
+            Click any day cell to inspect stories &amp; reels
           </>
         }
-        subtitle={`7-day rolling compliance across ${pages.length} ${pages.length === 1 ? "page" : "pages"} · Click any day cell for stories & reels`}
         actions={
-          <>
-            <div className="glow-border glow-1 inline-flex items-center rounded-lg border border-border-strong bg-surface-2 p-0.5">
+          <div className="flex items-center gap-2">
+            {/* 1. Unified Seamless Week Stepper (exact h-8) */}
+            <div className="inline-flex h-8 items-center rounded-lg border border-border-strong bg-surface-2 p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => shiftWeek(-7)}
-                className="rounded-md p-1 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg"
                 title="Previous 7 days"
                 aria-label="Previous week"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
+              <span aria-hidden="true" className="h-4 w-px bg-border" />
               <button
                 type="button"
                 disabled={isCurrentWeek}
                 onClick={() => setEndDate(todayKey)}
-                className="px-2 py-0.5 text-[11px] font-semibold text-fg transition-colors duration-150 hover:text-primary-light disabled:text-fg-muted whitespace-nowrap"
+                className="inline-flex h-7 items-center rounded-md px-2.5 text-xs font-semibold text-fg transition-colors duration-150 hover:bg-surface-3 hover:text-primary-light disabled:hover:bg-transparent disabled:text-fg-muted whitespace-nowrap"
               >
                 {isCurrentWeek ? "Current Week" : "This Week"}
               </button>
+              <span aria-hidden="true" className="h-4 w-px bg-border" />
               <button
                 type="button"
                 disabled={isCurrentWeek}
                 onClick={() => shiftWeek(7)}
-                className="rounded-md p-1 text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-35"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-35"
                 title="Next 7 days"
                 aria-label="Next week"
               >
@@ -718,11 +728,12 @@ export default function WeeklyTrackingPage() {
               </button>
             </div>
 
-            <div className="seg-group inline-flex text-xs">
+            {/* 2. View Switcher (exact h-8) */}
+            <div className="seg-group inline-flex h-8 items-center gap-0.5 rounded-lg p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setViewMode("matrix")}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium ${
+                className={`inline-flex h-7 items-center gap-1 rounded-[6px] px-2.5 font-semibold whitespace-nowrap ${
                   viewMode === "matrix" ? "seg-item-active" : "seg-item"
                 }`}
               >
@@ -732,7 +743,7 @@ export default function WeeklyTrackingPage() {
               <button
                 type="button"
                 onClick={() => setViewMode("grid")}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium ${
+                className={`inline-flex h-7 items-center gap-1 rounded-[6px] px-2.5 font-semibold whitespace-nowrap ${
                   viewMode === "grid" ? "seg-item-active" : "seg-item"
                 }`}
               >
@@ -741,11 +752,12 @@ export default function WeeklyTrackingPage() {
               </button>
             </div>
 
+            {/* 3. Unified Utility + Export Controls (exact h-8) */}
             <button
               type="button"
               onClick={handleCopyWeeklyBehind}
               title="Copy WhatsApp / Slack follow-up list for pages below 80% or with missed days"
-              className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-surface-2 px-2.5 text-xs font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
             >
               {copiedBehind ? (
                 <>
@@ -757,7 +769,7 @@ export default function WeeklyTrackingPage() {
                   <Copy className="h-3.5 w-3.5 text-primary-light" />
                   <span>Copy Behind</span>
                   {weeklyBehindCount > 0 && (
-                    <span className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-warning">
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded bg-warning-soft px-1 text-[10px] font-bold tabular-nums text-warning">
                       {weeklyBehindCount}
                     </span>
                   )}
@@ -768,12 +780,12 @@ export default function WeeklyTrackingPage() {
             <button
               type="button"
               onClick={handleExportCsv}
-              className="btn-primary-gradient inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+              className="btn-primary-gradient inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
               CSV
             </button>
-          </>
+          </div>
         }
       />
 
