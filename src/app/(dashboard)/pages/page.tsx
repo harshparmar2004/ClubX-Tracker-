@@ -827,185 +827,312 @@ export default function WeeklyTrackingPage() {
         />
       </div>
 
-      {/* 3. Scalable 50+ Page Filter & Sort Toolbar */}
-      <div className="card-panel p-3 space-y-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search page, @handle, or owner..."
-              className="input-dark w-full rounded-lg py-1.5 pl-8 pr-3 text-xs"
-            />
-          </div>
+      {/* 3. Clean Single-Row Filter & Sort Toolbar */}
+      {(() => {
+        const strongCount = pages.filter(
+          (p) => (p.last7Summary?.completionPct ?? -1) >= 80
+        ).length;
+        const below80Count = pages.filter(
+          (p) =>
+            p.last7Summary?.completionPct !== null &&
+            p.last7Summary?.completionPct !== undefined &&
+            p.last7Summary.completionPct < 80
+        ).length;
+        const missedCount = pages.filter(
+          (p) => (p.last7Summary?.daysMissed ?? 0) > 0
+        ).length;
+        const errorsCount = pages.filter((p) => p.status === "error").length;
 
-          {/* Multi-Page Selector */}
-          <div className="relative" ref={pickerRef}>
-            <button
-              type="button"
-              onClick={() => setPickerOpen((o) => !o)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
-                selectedPageIds.length > 0
-                  ? "border border-primary-border bg-primary-soft text-primary-light hover:bg-surface-3"
-                  : "btn-secondary-dark"
-              }`}
-            >
-              <Filter className="h-3.5 w-3.5" />
-              {selectedPageIds.length > 0
-                ? `Selected (${selectedPageIds.length})`
-                : "Select Pages"}
-              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-            </button>
+        const isErrorFilter = perfFilter === "errors";
+        const extraFilterCount =
+          selectedPageIds.length +
+          (ownerFilter ? 1 : 0) +
+          (isErrorFilter ? 1 : 0);
 
-            {pickerOpen && (
-              <div className="popover-surface absolute right-0 z-30 mt-1.5 w-68 rounded-lg">
-                <div className="border-b border-border p-2">
-                  <input
-                    type="text"
-                    value={pickerSearch}
-                    onChange={(e) => setPickerSearch(e.target.value)}
-                    placeholder="Find pages..."
-                    className="input-dark w-full rounded-md px-2.5 py-1 text-xs"
-                  />
-                  <div className="mt-1.5 flex items-center justify-between text-[11px]">
+        return (
+          <div className="card-panel px-3 py-2.5 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Search */}
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search page, @handle, or owner..."
+                  className="input-dark w-full rounded-lg py-1.5 pl-8 pr-7 text-xs"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery("")}
+                    aria-label="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-subtle transition-colors hover:text-fg"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Compact 4-State Segmented Performance Control */}
+              <div className="seg-group inline-flex items-center text-[11.5px]">
+                {(
+                  [
+                    { id: "all" as const, label: "All", count: pages.length },
+                    { id: "strong" as const, label: "≥80%", count: strongCount },
+                    { id: "below80" as const, label: "<80%", count: below80Count },
+                    { id: "missed7d" as const, label: "Missed", count: missedCount },
+                  ]
+                ).map((tab) => {
+                  const active = perfFilter === tab.id;
+                  return (
                     <button
+                      key={tab.id}
                       type="button"
-                      onClick={() =>
-                        setSelectedPageIds(pickerCandidates.map((p) => p.id))
-                      }
-                      className="font-medium text-primary-light transition-colors duration-150 hover:text-fg hover:underline"
+                      onClick={() => setPerfFilter(tab.id)}
+                      className={`inline-flex items-center gap-1 rounded-[7px] px-2.5 py-1 font-medium whitespace-nowrap ${
+                        active ? "seg-item-active" : "seg-item"
+                      }`}
                     >
-                      Select matching ({pickerCandidates.length})
+                      <span>{tab.label}</span>
+                      <span className="text-[10.5px] tabular-nums opacity-75">
+                        {tab.count}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedPageIds([])}
-                      className="text-fg-muted transition-colors duration-150 hover:text-fg"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                </div>
-                <div className="max-h-56 overflow-y-auto p-1.5 space-y-0.5">
-                  {pickerCandidates.map((p) => {
-                    const checked = selectedPageIds.includes(p.id);
-                    return (
-                      <label
-                        key={p.id}
-                        className={`flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs transition-colors duration-150 ${
-                          checked
-                            ? "bg-primary-soft text-fg"
-                            : "text-fg-muted hover:bg-surface-3 hover:text-fg"
+                  );
+                })}
+              </div>
+
+              {/* Unified Filter Popover (Pages, Owner, Account Errors) */}
+              <div className="relative" ref={pickerRef}>
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen((o) => !o)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors duration-150 ${
+                    extraFilterCount > 0
+                      ? "border border-primary-border bg-primary-soft text-primary-light hover:bg-surface-3"
+                      : "btn-secondary-dark"
+                  }`}
+                >
+                  <Filter className="h-3.5 w-3.5" />
+                  <span>Filter</span>
+                  {extraFilterCount > 0 && (
+                    <span className="rounded bg-primary px-1.5 py-0.2 text-[10px] font-bold tabular-nums text-on-accent">
+                      {extraFilterCount}
+                    </span>
+                  )}
+                  <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                </button>
+
+                {pickerOpen && (
+                  <div className="popover-surface absolute right-0 z-30 mt-1.5 w-72 rounded-xl p-3 space-y-3">
+                    {/* Account Health */}
+                    <div className="space-y-1.5">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+                        Account Health
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPerfFilter(isErrorFilter ? "all" : "errors")
+                        }
+                        className={`w-full rounded-md px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors ${
+                          isErrorFilter ? "chip-filter-active" : "chip-filter"
                         }`}
                       >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => togglePageSelection(p.id)}
-                            className="h-3.5 w-3.5 rounded border-border-strong accent-primary"
-                          />
-                          <span className="truncate font-medium">
-                            {p.city_name}
-                          </span>
+                        Account Errors Only ({errorsCount})
+                      </button>
+                    </div>
+
+                    {/* Owner / Handler */}
+                    {owners.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border pt-2.5">
+                        <div className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+                          Owner / Handler
+                        </div>
+                        <select
+                          value={ownerFilter}
+                          onChange={(e) => setOwnerFilter(e.target.value)}
+                          className="input-dark w-full rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                        >
+                          <option value="">All Owners ({owners.length})</option>
+                          {owners.map((o) => (
+                            <option key={o} value={o}>
+                              {o}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {/* Specific Pages Checklist */}
+                    <div className="space-y-1.5 border-t border-border pt-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+                          Pages ({pages.length})
                         </span>
-                        <span className="text-[10.5px] tabular-nums text-fg-subtle">
-                          {formatPct(p.last7Summary?.completionPct)}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedPageIds(pickerCandidates.map((p) => p.id))
+                            }
+                            className="font-medium text-primary-light hover:underline"
+                          >
+                            All
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPageIds([])}
+                            className="text-fg-muted hover:text-fg"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+                      {pages.length > 5 && (
+                        <input
+                          type="text"
+                          value={pickerSearch}
+                          onChange={(e) => setPickerSearch(e.target.value)}
+                          placeholder="Find pages..."
+                          className="input-dark w-full rounded-md px-2.5 py-1 text-xs"
+                        />
+                      )}
+                      <div className="max-h-44 overflow-y-auto space-y-0.5 pr-0.5">
+                        {pickerCandidates.map((p) => {
+                          const checked = selectedPageIds.includes(p.id);
+                          return (
+                            <label
+                              key={p.id}
+                              className={`flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs transition-colors duration-150 ${
+                                checked
+                                  ? "bg-primary-soft text-fg"
+                                  : "text-fg-muted hover:bg-surface-3 hover:text-fg"
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => togglePageSelection(p.id)}
+                                  className="h-3.5 w-3.5 rounded border-border-strong accent-primary"
+                                />
+                                <span className="truncate font-medium">
+                                  {p.city_name}
+                                </span>
+                              </span>
+                              <span className="text-[10.5px] tabular-nums text-fg-subtle">
+                                {formatPct(p.last7Summary?.completionPct)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {hasFilters && (
+                      <div className="border-t border-border pt-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuery("");
+                            setOwnerFilter("");
+                            setPerfFilter("all");
+                            setSelectedPageIds([]);
+                            setPickerOpen(false);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-primary-light hover:bg-primary-soft"
+                        >
+                          <X className="h-3 w-3" /> Reset all
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Sort */}
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortKey)}
+                aria-label="Sort weekly tracking"
+                className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              >
+                <option value="rate7d">Sort: Weekly Rate</option>
+                <option value="avgWork7d">Sort: Avg Daily Work %</option>
+                <option value="stories7d">Sort: Weekly Stories</option>
+                <option value="views">Sort: Monthly Views</option>
+                <option value="city">Sort: Page A–Z</option>
+              </select>
+
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setOwnerFilter("");
+                    setPerfFilter("all");
+                    setSelectedPageIds([]);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-primary-light transition-colors duration-150 hover:bg-primary-soft hover:text-fg"
+                >
+                  <X className="h-3.5 w-3.5" /> Reset
+                </button>
+              )}
+            </div>
+
+            {/* Active sub-filter chips strip (only visible when secondary filters are applied) */}
+            {(selectedPageIds.length > 0 || ownerFilter || isErrorFilter) && (
+              <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
+                {isErrorFilter && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-danger-border bg-danger-soft px-2 py-0.5 text-[11px] font-medium text-danger">
+                    Account Errors
+                    <button
+                      type="button"
+                      onClick={() => setPerfFilter("all")}
+                      className="hover:text-fg"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                )}
+                {ownerFilter && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary-light">
+                    Owner: {ownerFilter}
+                    <button
+                      type="button"
+                      onClick={() => setOwnerFilter("")}
+                      className="hover:text-fg"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                )}
+                {selectedPageIds.map((pid) => {
+                  const row = pages.find((p) => p.id === pid);
+                  if (!row) return null;
+                  return (
+                    <span
+                      key={pid}
+                      className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary-light"
+                    >
+                      {row.city_name}
+                      <button
+                        type="button"
+                        onClick={() => togglePageSelection(pid)}
+                        className="hover:text-fg"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  );
+                })}
               </div>
             )}
           </div>
-
-          <select
-            value={ownerFilter}
-            onChange={(e) => setOwnerFilter(e.target.value)}
-            className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium"
-          >
-            <option value="">All Owners ({owners.length})</option>
-            {owners.map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortKey)}
-            className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium"
-          >
-            <option value="rate7d">Sort: Weekly Rate</option>
-            <option value="avgWork7d">Sort: Avg Daily Work %</option>
-            <option value="stories7d">Sort: Weekly Stories</option>
-            <option value="views">Sort: Monthly Views</option>
-            <option value="city">Sort: Page A–Z</option>
-          </select>
-
-          {hasFilters && (
-            <button
-              type="button"
-              onClick={() => {
-                setQuery("");
-                setOwnerFilter("");
-                setPerfFilter("all");
-                setSelectedPageIds([]);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-primary-light transition-colors duration-150 hover:bg-primary-soft hover:text-fg"
-            >
-              <X className="h-3.5 w-3.5" /> Reset
-            </button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: "all" as const, label: `All Pages (${pages.length})` },
-                {
-                  id: "strong" as const,
-                  label: `Strong ≥80% (${pages.filter((p) => (p.last7Summary?.completionPct ?? -1) >= 80).length})`,
-                },
-                {
-                  id: "below80" as const,
-                  label: `Below 80% (${pages.filter((p) => p.last7Summary?.completionPct !== null && p.last7Summary?.completionPct !== undefined && p.last7Summary.completionPct < 80).length})`,
-                },
-                {
-                  id: "missed7d" as const,
-                  label: `Has Missed Day (${pages.filter((p) => (p.last7Summary?.daysMissed ?? 0) > 0).length})`,
-                },
-                {
-                  id: "errors" as const,
-                  label: `Account Errors (${pages.filter((p) => p.status === "error").length})`,
-                },
-              ]
-            ).map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => setPerfFilter(chip.id)}
-                className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium ${
-                  perfFilter === chip.id ? "chip-filter-active" : "chip-filter"
-                }`}
-              >
-                {chip.label}
-              </button>
-            ))}
-          </div>
-
-          <span className="text-[11px] text-fg-muted">
-            Cell: <strong className="text-fg">% done</strong> ·{" "}
-            <span className="tabular-nums">Stories · Reels · Carousels/Posts</span> ·{" "}
-            <span className="font-semibold text-primary-light">Reel / Carousel / Post</span> live links
-          </span>
-        </div>
-      </div>
+        );
+      })()}
 
       {/* 4. Weekly Tracking Matrix OR Weekly Cards Grid */}
       {filtered.length === 0 ? (

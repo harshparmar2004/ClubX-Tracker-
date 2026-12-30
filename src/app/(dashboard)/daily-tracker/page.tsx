@@ -1162,215 +1162,315 @@ export default function DailyTrackerPage() {
         />
       </div>
 
-      {/* 3. Scalable 50+ Pages Filter & Search Toolbar */}
-      <div className="card-panel p-3 space-y-2.5">
-        {/* Top row: Search + Multi-Page Picker + Owner Filter + Views Mode + Reset */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search city page, @username, or owner (scales to 50+ pages)..."
-              className="input-dark w-full rounded-lg py-1.5 pl-8 pr-3 text-xs"
-            />
-          </div>
+      {/* 3. Clean Single-Row Filter & Search Toolbar */}
+      {(() => {
+        const isAdvancedStatus =
+          statusTab === "behind" ||
+          statusTab === "stories_short" ||
+          statusTab === "reels_short" ||
+          statusTab === "incomplete";
+        const extraFilterCount =
+          selectedPageIds.length +
+          (ownerFilter ? 1 : 0) +
+          (isAdvancedStatus ? 1 : 0);
 
-          {/* Multi-Page Picker Dropdown */}
-          <div className="relative" ref={pickerRef}>
-            <button
-              type="button"
-              onClick={() => setPagePickerOpen((o) => !o)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
-                selectedPageIds.length > 0
-                  ? "border border-primary-border bg-primary-soft text-primary-light hover:bg-surface-3"
-                  : "btn-secondary-dark"
-              }`}
-            >
-              <Filter className="h-3.5 w-3.5" />
-              {selectedPageIds.length > 0
-                ? `Selected Pages (${selectedPageIds.length})`
-                : `Select Specific Pages`}
-              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-            </button>
+        return (
+          <div className="card-panel px-3 py-2.5 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Search */}
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search page, @handle, or owner..."
+                  className="input-dark w-full rounded-lg py-1.5 pl-8 pr-7 text-xs"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch("")}
+                    aria-label="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-subtle transition-colors hover:text-fg"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
 
-            {pagePickerOpen && (
-              <div className="popover-surface absolute right-0 z-30 mt-1.5 w-72 rounded-lg">
-                <div className="border-b border-border p-2">
-                  <input
-                    type="text"
-                    value={pagePickerSearch}
-                    onChange={(e) => setPagePickerSearch(e.target.value)}
-                    placeholder="Find pages to isolate..."
-                    className="input-dark w-full rounded-md px-2.5 py-1 text-xs"
-                  />
-                  <div className="mt-1.5 flex items-center justify-between text-[11px]">
+              {/* Compact 4-State Segmented Status Control */}
+              <div className="seg-group inline-flex items-center text-[11.5px]">
+                {(
+                  [
+                    { id: "all" as const, label: "All", count: data.counts.total },
+                    { id: "complete" as const, label: "Met", count: data.counts.complete },
+                    { id: "partial" as const, label: "Partial", count: data.counts.partial },
+                    { id: "missed" as const, label: "Missed", count: data.counts.missed },
+                  ]
+                ).map((tab) => {
+                  const active = statusTab === tab.id;
+                  return (
                     <button
+                      key={tab.id}
                       type="button"
-                      onClick={() =>
-                        setSelectedPageIds(pickerCandidates.map((r) => r.page_id))
-                      }
-                      className="font-medium text-primary-light transition-colors duration-150 hover:text-fg hover:underline"
+                      onClick={() => setStatusTab(tab.id)}
+                      className={`inline-flex items-center gap-1 rounded-[7px] px-2.5 py-1 font-medium whitespace-nowrap ${
+                        active ? "seg-item-active" : "seg-item"
+                      }`}
                     >
-                      Select matching ({pickerCandidates.length})
+                      <span>{tab.label}</span>
+                      <span className="text-[10.5px] tabular-nums opacity-75">
+                        {tab.count}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedPageIds([])}
-                      className="text-fg-muted transition-colors duration-150 hover:text-fg"
-                    >
-                      Clear
-                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Unified Filter Popover (Pages, Owner, Task Gaps) */}
+              <div className="relative" ref={pickerRef}>
+                <button
+                  type="button"
+                  onClick={() => setPagePickerOpen((o) => !o)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors duration-150 ${
+                    extraFilterCount > 0
+                      ? "border border-primary-border bg-primary-soft text-primary-light hover:bg-surface-3"
+                      : "btn-secondary-dark"
+                  }`}
+                >
+                  <Filter className="h-3.5 w-3.5" />
+                  <span>Filter</span>
+                  {extraFilterCount > 0 && (
+                    <span className="rounded bg-primary px-1.5 py-0.2 text-[10px] font-bold tabular-nums text-on-accent">
+                      {extraFilterCount}
+                    </span>
+                  )}
+                  <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                </button>
+
+                {pagePickerOpen && (
+                  <div className="popover-surface absolute right-0 z-30 mt-1.5 w-72 rounded-xl p-3 space-y-3">
+                    {/* Task Gap Quick Filters */}
+                    <div className="space-y-1.5">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+                        Task Breakdown
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            {
+                              id: "behind" as const,
+                              label: `Action Needed (${data.counts.partial + data.counts.missed})`,
+                            },
+                            {
+                              id: "stories_short" as const,
+                              label: `Stories Short (${data.counts.total - data.counts.storiesDone})`,
+                            },
+                            {
+                              id: "reels_short" as const,
+                              label: `Reels Short (${data.counts.total - data.counts.reelsDone})`,
+                            },
+                            {
+                              id: "incomplete" as const,
+                              label: `Incomplete (${data.counts.incomplete})`,
+                            },
+                          ]
+                        ).map((opt) => {
+                          const active = statusTab === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                setStatusTab(active ? "all" : opt.id)
+                              }
+                              className={`rounded-md px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                                active ? "chip-filter-active" : "chip-filter"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Owner / Handler Select */}
+                    {owners.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border pt-2.5">
+                        <div className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+                          Owner / Handler
+                        </div>
+                        <select
+                          value={ownerFilter}
+                          onChange={(e) => setOwnerFilter(e.target.value)}
+                          className="input-dark w-full rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                        >
+                          <option value="">All Owners ({owners.length})</option>
+                          {owners.map((owner) => (
+                            <option key={owner} value={owner}>
+                              {owner}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {/* Specific Pages Checklist */}
+                    <div className="space-y-1.5 border-t border-border pt-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+                          Pages ({data.rows.length})
+                        </span>
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedPageIds(
+                                pickerCandidates.map((r) => r.page_id)
+                              )
+                            }
+                            className="font-medium text-primary-light hover:underline"
+                          >
+                            All
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPageIds([])}
+                            className="text-fg-muted hover:text-fg"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+                      {data.rows.length > 5 && (
+                        <input
+                          type="text"
+                          value={pagePickerSearch}
+                          onChange={(e) => setPagePickerSearch(e.target.value)}
+                          placeholder="Find page..."
+                          className="input-dark w-full rounded-md px-2.5 py-1 text-xs"
+                        />
+                      )}
+                      <div className="max-h-44 overflow-y-auto space-y-0.5 pr-0.5">
+                        {pickerCandidates.map((r) => {
+                          const checked = selectedPageIds.includes(r.page_id);
+                          return (
+                            <label
+                              key={r.page_id}
+                              className={`flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs transition-colors duration-150 ${
+                                checked
+                                  ? "bg-primary-soft text-fg"
+                                  : "text-fg-muted hover:bg-surface-3 hover:text-fg"
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => togglePageSelection(r.page_id)}
+                                  className="h-3.5 w-3.5 rounded border-border-strong accent-primary"
+                                />
+                                <span className="truncate font-medium">
+                                  {r.city_name}
+                                </span>
+                              </span>
+                              <span className="text-[10.5px] text-fg-subtle truncate max-w-[90px]">
+                                {r.username ? `@${r.username}` : ""}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {hasFilters && (
+                      <div className="border-t border-border pt-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearAllFilters();
+                            setPagePickerOpen(false);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-primary-light hover:bg-primary-soft"
+                        >
+                          <X className="h-3 w-3" /> Reset all
+                        </button>
+                      </div>
+                    )}
                   </div>
-                </div>
-                <div className="max-h-60 overflow-y-auto p-1.5 space-y-0.5">
-                  {pickerCandidates.map((r) => {
-                    const checked = selectedPageIds.includes(r.page_id);
-                    return (
-                      <label
-                        key={r.page_id}
-                        className={`flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs transition-colors duration-150 ${
-                          checked
-                            ? "bg-primary-soft text-fg"
-                            : "text-fg-muted hover:bg-surface-3 hover:text-fg"
-                        }`}
+                )}
+              </div>
+
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-primary-light transition-colors duration-150 hover:bg-primary-soft hover:text-fg"
+                >
+                  <X className="h-3.5 w-3.5" /> Reset
+                </button>
+              )}
+            </div>
+
+            {/* Active sub-filter chips strip (only visible when secondary filters are applied) */}
+            {(selectedPageIds.length > 0 || ownerFilter || isAdvancedStatus) && (
+              <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
+                {isAdvancedStatus && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary-light">
+                    {statusTab === "behind"
+                      ? "Action Needed"
+                      : statusTab === "stories_short"
+                        ? "Stories Short"
+                        : statusTab === "reels_short"
+                          ? "Reels Short"
+                          : "Sync Incomplete"}
+                    <button
+                      type="button"
+                      onClick={() => setStatusTab("all")}
+                      className="hover:text-fg"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                )}
+                {ownerFilter && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary-light">
+                    Owner: {ownerFilter}
+                    <button
+                      type="button"
+                      onClick={() => setOwnerFilter("")}
+                      className="hover:text-fg"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                )}
+                {selectedPageIds.map((pid) => {
+                  const row = data.rows.find((r) => r.page_id === pid);
+                  if (!row) return null;
+                  return (
+                    <span
+                      key={pid}
+                      className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary-light"
+                    >
+                      {row.city_name}
+                      <button
+                        type="button"
+                        onClick={() => togglePageSelection(pid)}
+                        className="hover:text-fg"
                       >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => togglePageSelection(r.page_id)}
-                            className="h-3.5 w-3.5 rounded border-border-strong accent-primary"
-                          />
-                          <span className="truncate font-medium">
-                            {r.city_name}
-                          </span>
-                        </span>
-                        <span className="text-[10.5px] text-fg-subtle truncate max-w-[90px]">
-                          {r.username ? `@${r.username}` : ""}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  );
+                })}
               </div>
             )}
           </div>
-
-          {/* Owner Filter */}
-          <select
-            value={ownerFilter}
-            onChange={(e) => setOwnerFilter(e.target.value)}
-            className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium"
-          >
-            <option value="">All Owners ({owners.length})</option>
-            {owners.map((owner) => (
-              <option key={owner} value={owner}>
-                {owner}
-              </option>
-            ))}
-          </select>
-
-          {/* Monthly Views Scope Indicator */}
-          <span
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-[11px] font-medium text-fg-muted"
-            title="Views are tracked monthly across all reels published in this month"
-          >
-            <TrendingUp className="h-3 w-3 text-primary" />
-            Views: Monthly ({data.cycle.label})
-          </span>
-
-          {hasFilters && (
-            <button
-              type="button"
-              onClick={clearAllFilters}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-primary-light transition-colors duration-150 hover:bg-primary-soft hover:text-fg"
-            >
-              <X className="h-3.5 w-3.5" /> Reset
-            </button>
-          )}
-        </div>
-
-        {/* Second row: Quick Status & Task Gap Filter Chips */}
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
-          {(
-            [
-              { id: "all" as const, label: `All (${data.counts.total})` },
-              {
-                id: "behind" as const,
-                label: `Action Needed (${data.counts.partial + data.counts.missed})`,
-              },
-              {
-                id: "complete" as const,
-                label: `Met Deadline (${data.counts.complete})`,
-              },
-              {
-                id: "partial" as const,
-                label: `Partial (${data.counts.partial})`,
-              },
-              {
-                id: "missed" as const,
-                label: `Missed (${data.counts.missed})`,
-              },
-              {
-                id: "stories_short" as const,
-                label: `Stories Short (${data.counts.total - data.counts.storiesDone})`,
-              },
-              {
-                id: "reels_short" as const,
-                label: `Reels Short (${data.counts.total - data.counts.reelsDone})`,
-              },
-              {
-                id: "incomplete" as const,
-                label: `Sync Incomplete (${data.counts.incomplete})`,
-              },
-            ]
-          ).map((chip) => {
-            const active = statusTab === chip.id;
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => setStatusTab(chip.id)}
-                className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium ${
-                  active ? "chip-filter-active" : "chip-filter"
-                }`}
-              >
-                {chip.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Selected pages tag strip when isolating particular pages */}
-        {selectedPageIds.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
-            <span className="text-[11px] font-semibold text-fg-muted">
-              Filtered Pages:
-            </span>
-            {selectedPageIds.map((pid) => {
-              const row = data.rows.find((r) => r.page_id === pid);
-              if (!row) return null;
-              return (
-                <span
-                  key={pid}
-                  className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary-light"
-                >
-                  {row.city_name}
-                  <button
-                    type="button"
-                    onClick={() => togglePageSelection(pid)}
-                    className="transition-colors duration-150 hover:text-fg"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              );
-            })}
-          </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* 4. Perfectly Defined Daily Compliance Matrix */}
       <div className="card-surface overflow-hidden">

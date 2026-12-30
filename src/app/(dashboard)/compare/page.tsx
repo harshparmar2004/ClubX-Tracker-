@@ -1,25 +1,25 @@
 "use client";
 
 import {
-  ArrowLeftRight,
   ArrowUpDown,
   Building2,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Crown,
   Download,
   ExternalLink,
+  Eye,
   Film,
   Filter,
   Flame,
-  GitCompareArrows,
+  Images,
   Layers,
-  Plus,
-  Sparkles,
+  Search,
+  Trophy,
   UserCheck,
-  Users,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -38,6 +38,7 @@ import {
   YAxis,
 } from "recharts";
 import { PageHeaderBar } from "@/components/layout/PageTopBar";
+import { MetricCard } from "@/components/ui/MetricCard";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
 import { DailyStatusChip, PageStatusChip } from "@/components/ui/StatusChip";
 import {
@@ -56,19 +57,19 @@ import { addDaysToDateKey } from "@/lib/metrics/timezone";
 
 type CompareBasis = "day" | "month";
 type CompareEntity = "page" | "person";
-type TrendMetric = "workPct" | "reels" | "stories";
-type BarMetric = "target" | "volume";
+type TrendMetric = "views" | "workPct" | "reels" | "stories";
+type BarMetric = "views" | "target" | "volume";
 type PerfFilter = "all" | "strong" | "below80" | "missed";
 
 type SortKey =
   | "overall"
+  | "totalViews"
   | "compositeScore"
   | "compliancePct"
   | "avgDailyWorkPct"
-  | "storiesCount"
   | "reelsCount"
+  | "storiesCount"
   | "daysMissed"
-  | "totalViews"
   | "cityName";
 
 interface CompareDailyPoint {
@@ -116,7 +117,11 @@ interface CompareRow {
   postsCount: number;
   totalViews: number | null;
   avgViewsPerReel: number | null;
+  totalReach: number | null;
   totalLikes: number | null;
+  totalComments: number | null;
+  totalShares: number | null;
+  totalSaved: number | null;
   engagementRatePct: number | null;
   followersEnd: number | null;
   followersGained: number | null;
@@ -208,38 +213,26 @@ const SERIES_COLORS = [
   "var(--info)",
   "var(--success)",
   "var(--warning)",
-];
-
-const SERIES_DOT_CLASSES = [
-  "bg-primary",
-  "bg-info",
-  "bg-success",
-  "bg-warning",
-];
-
-const SERIES_BORDER_CLASSES = [
-  "border-t-primary",
-  "border-t-info",
-  "border-t-success",
-  "border-t-warning",
+  "var(--danger)",
+  "var(--chart-secondary-solid)",
 ];
 
 const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
   { value: "overall", label: "Overall Rank" },
-  { value: "compositeScore", label: "Performance Score" },
+  { value: "totalViews", label: "Total Views" },
+  { value: "compositeScore", label: "Execution Score" },
   { value: "compliancePct", label: "Compliance %" },
   { value: "avgDailyWorkPct", label: "Daily Work %" },
   { value: "reelsCount", label: "Reels Published" },
   { value: "storiesCount", label: "Stories Shared" },
-  { value: "totalViews", label: "Total Views" },
   { value: "daysMissed", label: "Fewest Missed Days" },
   { value: "cityName", label: "Name (A–Z)" },
 ];
 
 const STATUS_OPTIONS: Array<{ value: PerfFilter; label: string }> = [
-  { value: "all", label: "All Performance Levels" },
-  { value: "strong", label: "Strong (≥80% Compliance)" },
-  { value: "below80", label: "Needs Focus (<80%)" },
+  { value: "all", label: "All Levels" },
+  { value: "strong", label: "Strong (≥80%)" },
+  { value: "below80", label: "Below 80%" },
   { value: "missed", label: "Has Missed Days" },
 ];
 
@@ -273,19 +266,6 @@ function RankBadge({ rank }: { rank: number }) {
   );
 }
 
-function formatDiff(
-  diff: number | null,
-  unit: "pct" | "num" | "compact" = "num"
-): string {
-  if (diff === null || !Number.isFinite(diff)) return "—";
-  if (diff === 0) return "Even";
-  const sign = diff > 0 ? "+" : "-";
-  const abs = Math.abs(diff);
-  if (unit === "pct") return `${sign}${Math.round(abs * 10) / 10}%`;
-  if (unit === "compact") return `${sign}${formatCompact(abs)}`;
-  return `${sign}${formatNumber(Math.round(abs))}`;
-}
-
 export default function ComparePagesPage() {
   const now = useMemo(() => new Date(), []);
   const [entityMode, setEntityMode] = useState<CompareEntity>("page");
@@ -300,26 +280,27 @@ export default function ComparePagesPage() {
   );
   const [loading, setLoading] = useState<boolean>(!data);
 
-  // Clean unified filter popover state
-  const [filterOpen, setFilterOpen] = useState(false);
-  const [filterIds, setFilterIds] = useState<string[]>([]);
-  const [perfFilter, setPerfFilter] = useState<PerfFilter>("all");
+  // Chart toggles
+  const [barMetric, setBarMetric] = useState<BarMetric>("views");
+  const [trendMetric, setTrendMetric] = useState<TrendMetric>("views");
+
+  // Matrix-only filter & sort state (per-account filter strictly for the matrix!)
+  const [matrixFilterOpen, setMatrixFilterOpen] = useState(false);
+  const [matrixSearch, setMatrixSearch] = useState("");
+  const [matrixAccountIds, setMatrixAccountIds] = useState<string[]>([]);
+  const [matrixPerfFilter, setMatrixPerfFilter] = useState<PerfFilter>("all");
   const [sortBy, setSortBy] = useState<SortKey>("overall");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
 
-  // Chart toggles
-  const [trendMetric, setTrendMetric] = useState<TrendMetric>("workPct");
-  const [barMetric, setBarMetric] = useState<BarMetric>("target");
-
-  // Pinned IDs for Side-by-Side Comparison & Trend Chart (up to 4)
-  const [compareIds, setCompareIds] = useState<string[]>([]);
-
-  const filterRef = useRef<HTMLDivElement>(null);
+  const matrixFilterRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
-      if (filterRef.current && !filterRef.current.contains(e.target as Node)) {
-        setFilterOpen(false);
+      if (
+        matrixFilterRef.current &&
+        !matrixFilterRef.current.contains(e.target as Node)
+      ) {
+        setMatrixFilterOpen(false);
       }
     };
     document.addEventListener("mousedown", onOutside);
@@ -367,28 +348,11 @@ export default function ComparePagesPage() {
     return entityMode === "person" ? data.handlerRows : data.rows;
   }, [data, entityMode]);
 
+  // Reset per-account matrix filter when switching between By Page and By Person
   useEffect(() => {
-    setFilterIds([]);
-    if (activeDataset.length === 0) {
-      setCompareIds([]);
-      return;
-    }
-    setCompareIds(
-      activeDataset.slice(0, Math.min(2, activeDataset.length)).map((r) => r.pageId)
-    );
-  }, [entityMode, activeDataset.length]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (activeDataset.length === 0) return;
-    setCompareIds((prev) => {
-      const validIds = new Set(activeDataset.map((r) => r.pageId));
-      const kept = prev.filter((id) => validIds.has(id));
-      if (kept.length > 0) return kept;
-      return activeDataset
-        .slice(0, Math.min(2, activeDataset.length))
-        .map((r) => r.pageId);
-    });
-  }, [activeDataset]);
+    setMatrixAccountIds([]);
+    setMatrixSearch("");
+  }, [entityMode]);
 
   const shiftMonth = (delta: number) => {
     let nextM = month + delta;
@@ -425,17 +389,167 @@ export default function ComparePagesPage() {
     }
   };
 
-  const filteredRows = useMemo(() => {
+  // All-pages aggregate summary for KPI strip
+  const fleetTotals = useMemo(() => {
+    if (activeDataset.length === 0) {
+      return {
+        totalViews: null as number | null,
+        avgViewsPerReel: null as number | null,
+        totalReach: null as number | null,
+        totalStories: 0,
+        storiesTarget: 0,
+        storiesPct: 0,
+        totalReels: 0,
+        reelsTarget: 0,
+        reelsPct: 0,
+        totalPosts: 0,
+        avgCompliance: null as number | null,
+        avgWorkPct: null as number | null,
+        avgScore: 0,
+        topPerformer: null as CompareRow | null,
+      };
+    }
+    let viewsSum = 0;
+    let hasViews = false;
+    let reachSum = 0;
+    let hasReach = false;
+    let totalStories = 0;
+    let storiesTarget = 0;
+    let totalReels = 0;
+    let reelsTarget = 0;
+    let totalPosts = 0;
+    let compSum = 0;
+    let compCount = 0;
+    let workSum = 0;
+    let workCount = 0;
+    let scoreSum = 0;
+
+    for (const r of activeDataset) {
+      if (r.totalViews !== null) {
+        viewsSum += r.totalViews;
+        hasViews = true;
+      }
+      if (r.totalReach !== null) {
+        reachSum += r.totalReach;
+        hasReach = true;
+      }
+      totalStories += r.storiesCount;
+      storiesTarget += r.storiesTarget;
+      totalReels += r.reelsCount;
+      reelsTarget += r.reelsTarget;
+      totalPosts += r.postsCount;
+      if (r.compliancePct !== null) {
+        compSum += r.compliancePct;
+        compCount++;
+      }
+      if (r.avgDailyWorkPct !== null) {
+        workSum += r.avgDailyWorkPct;
+        workCount++;
+      }
+      scoreSum += r.compositeScore;
+    }
+
+    const avgViewsPerReel =
+      hasViews && totalReels > 0 ? Math.round(viewsSum / totalReels) : null;
+
+    return {
+      totalViews: hasViews ? viewsSum : null,
+      avgViewsPerReel,
+      totalReach: hasReach ? reachSum : null,
+      totalStories,
+      storiesTarget,
+      storiesPct:
+        storiesTarget > 0 ? Math.round((totalStories / storiesTarget) * 100) : 0,
+      totalReels,
+      reelsTarget,
+      reelsPct:
+        reelsTarget > 0 ? Math.round((totalReels / reelsTarget) * 100) : 0,
+      totalPosts,
+      avgCompliance:
+        compCount > 0 ? Math.round((compSum / compCount) * 10) / 10 : null,
+      avgWorkPct: workCount > 0 ? Math.round(workSum / workCount) : null,
+      avgScore: Math.round(scoreSum / activeDataset.length),
+      topPerformer: activeDataset[0] ?? null,
+    };
+  }, [activeDataset]);
+
+  // All-pages Bar Chart comparison data (compares ALL pages/people across the fleet)
+  const barData = useMemo(() => {
+    return activeDataset.map((r) => ({
+      name: r.cityName.length > 16 ? `${r.cityName.slice(0, 15)}…` : r.cityName,
+      fullName: r.cityName,
+      "Total Views": r.totalViews ?? 0,
+      "Avg / Reel": r.avgViewsPerReel ?? 0,
+      "Stories %": Math.min(100, r.storiesPct),
+      "Reels %": Math.min(100, r.reelsPct),
+      "Work %": r.avgDailyWorkPct ?? r.today.workPct,
+      Stories: r.storiesCount,
+      Reels: r.reelsCount,
+      Posts: r.postsCount,
+    }));
+  }, [activeDataset]);
+
+  // Daily Progression Trend chart (top 6 pages/people across the fleet)
+  const trendSeriesEntities = useMemo(
+    () => activeDataset.slice(0, 6),
+    [activeDataset]
+  );
+
+  const trendData = useMemo(() => {
+    if (!data || trendSeriesEntities.length === 0) return [];
+    return data.chartDateKeys.map((dk, idx) => {
+      const pt: Record<string, string | number> = {
+        date: dk,
+        label: dk.slice(5),
+      };
+      for (const p of trendSeriesEntities) {
+        const d = p.dailySeries[idx];
+        pt[p.pageId] =
+          trendMetric === "views"
+            ? (d?.views ?? 0)
+            : trendMetric === "workPct"
+              ? (d?.workPct ?? 0)
+              : trendMetric === "reels"
+                ? (d?.reels ?? 0)
+                : (d?.stories ?? 0);
+      }
+      return pt;
+    });
+  }, [data, trendSeriesEntities, trendMetric]);
+
+  // Matrix account dropdown search candidates
+  const matrixPickerCandidates = useMemo(() => {
+    const q = matrixSearch.trim().toLowerCase();
+    if (!q) return activeDataset;
+    return activeDataset.filter(
+      (r) =>
+        r.cityName.toLowerCase().includes(q) ||
+        (r.username || "").toLowerCase().includes(q) ||
+        r.ownerLabel.toLowerCase().includes(q)
+    );
+  }, [activeDataset, matrixSearch]);
+
+  // Matrix-only filtered & sorted rows
+  const matrixRows = useMemo(() => {
     const filtered = activeDataset.filter((r) => {
-      if (filterIds.length > 0 && !filterIds.includes(r.pageId)) return false;
-      if (perfFilter === "strong" && (r.compliancePct ?? -1) < 80) return false;
       if (
-        perfFilter === "below80" &&
+        matrixAccountIds.length > 0 &&
+        !matrixAccountIds.includes(r.pageId)
+      ) {
+        return false;
+      }
+      if (matrixPerfFilter === "strong" && (r.compliancePct ?? -1) < 80) {
+        return false;
+      }
+      if (
+        matrixPerfFilter === "below80" &&
         (r.compliancePct === null || r.compliancePct >= 80)
       ) {
         return false;
       }
-      if (perfFilter === "missed" && r.daysMissed === 0) return false;
+      if (matrixPerfFilter === "missed" && r.daysMissed === 0) {
+        return false;
+      }
       return true;
     });
 
@@ -469,219 +583,15 @@ export default function ComparePagesPage() {
       };
       const va = getVal(a);
       const vb = getVal(b);
-      if (va === null && vb === null) return a.cityName.localeCompare(b.cityName);
+      if (va === null && vb === null) {
+        return a.cityName.localeCompare(b.cityName);
+      }
       if (va === null) return 1;
       if (vb === null) return -1;
       if (va !== vb) return (va - vb) * dir;
       return a.ranks.overall - b.ranks.overall;
     });
-  }, [activeDataset, filterIds, perfFilter, sortBy, sortDir]);
-
-  const rowById = useMemo(() => {
-    const map = new Map<string, CompareRow>();
-    for (const r of activeDataset) map.set(r.pageId, r);
-    return map;
-  }, [activeDataset]);
-
-  const comparedItems = useMemo(
-    () =>
-      compareIds
-        .map((id) => rowById.get(id))
-        .filter((r): r is CompareRow => Boolean(r)),
-    [compareIds, rowById]
-  );
-
-  const togglePin = (id: string) => {
-    setCompareIds((prev) => {
-      if (prev.includes(id)) {
-        if (prev.length <= 1) return prev;
-        return prev.filter((x) => x !== id);
-      }
-      if (prev.length >= 4) return [...prev.slice(0, 3), id];
-      return [...prev, id];
-    });
-  };
-
-  const replaceSlot = (slotIdx: number, newId: string) => {
-    setCompareIds((prev) => {
-      const next = [...prev];
-      const existingIdx = next.indexOf(newId);
-      if (existingIdx !== -1 && existingIdx !== slotIdx) {
-        const tmp = next[slotIdx];
-        next[slotIdx] = newId;
-        if (tmp) next[existingIdx] = tmp;
-        return next;
-      }
-      next[slotIdx] = newId;
-      return next;
-    });
-  };
-
-  const addSlot = () => {
-    if (compareIds.length >= 4) return;
-    const nextItem = activeDataset.find((r) => !compareIds.includes(r.pageId));
-    if (nextItem) setCompareIds((prev) => [...prev, nextItem.pageId]);
-  };
-
-  const removeSlot = (slotIdx: number) => {
-    setCompareIds((prev) =>
-      prev.length <= 1 ? prev : prev.filter((_, idx) => idx !== slotIdx)
-    );
-  };
-
-  const swapFirstTwo = () => {
-    setCompareIds((prev) =>
-      prev.length < 2 ? prev : [prev[1], prev[0], ...prev.slice(2)]
-    );
-  };
-
-  // Focused 7-row core comparison metrics (easy to read, zero clutter)
-  const coreMetrics = useMemo(() => {
-    if (!data) return [];
-    const fb = data.fleetBenchmarks;
-    return [
-      {
-        key: "score",
-        label: "Performance Score",
-        hint: "Overall 0–100 rating",
-        lowerIsBetter: false,
-        unit: "num" as const,
-        getVal: (r: CompareRow) => r.compositeScore,
-        format: (r: CompareRow) => `${r.compositeScore} / 100`,
-        benchVal: fb.avgCompositeScore,
-        benchLabel: `${fb.avgCompositeScore} / 100`,
-      },
-      {
-        key: "compliance",
-        label: "Target Compliance",
-        hint: "Days hitting full target",
-        lowerIsBetter: false,
-        unit: "pct" as const,
-        getVal: (r: CompareRow) => r.compliancePct,
-        format: (r: CompareRow) =>
-          `${formatPct(r.compliancePct)} · ${r.daysComplete}/${r.countableDays}d`,
-        benchVal: fb.avgCompliancePct,
-        benchLabel: formatPct(fb.avgCompliancePct),
-      },
-      {
-        key: "work",
-        label: basis === "day" ? "Daily Task Progress" : "Avg Daily Task Progress",
-        hint: "Stories + Reels completion",
-        lowerIsBetter: false,
-        unit: "pct" as const,
-        getVal: (r: CompareRow) => r.avgDailyWorkPct,
-        format: (r: CompareRow) => formatPct(r.avgDailyWorkPct),
-        benchVal: fb.avgDailyWorkPct,
-        benchLabel: formatPct(fb.avgDailyWorkPct),
-      },
-      {
-        key: "stories",
-        label: "Stories Shared",
-        hint: "Posted vs target",
-        lowerIsBetter: false,
-        unit: "num" as const,
-        getVal: (r: CompareRow) => r.storiesCount,
-        format: (r: CompareRow) =>
-          `${formatNumber(r.storiesCount)} / ${formatNumber(r.storiesTarget)} (${r.storiesPct}%)`,
-        benchVal: fb.avgStories,
-        benchLabel: `${formatNumber(fb.avgStories)} avg`,
-      },
-      {
-        key: "reels",
-        label: "Reels Published",
-        hint: "Posted vs target",
-        lowerIsBetter: false,
-        unit: "num" as const,
-        getVal: (r: CompareRow) => r.reelsCount,
-        format: (r: CompareRow) =>
-          `${formatNumber(r.reelsCount)} / ${formatNumber(r.reelsTarget)} (${r.reelsPct}%)`,
-        benchVal: fb.avgReels,
-        benchLabel: `${formatNumber(fb.avgReels)} avg`,
-      },
-      {
-        key: "missed",
-        label: "Missed Days",
-        hint: "0-post days (fewer is better)",
-        lowerIsBetter: true,
-        unit: "num" as const,
-        getVal: (r: CompareRow) => r.daysMissed,
-        format: (r: CompareRow) =>
-          `${r.daysMissed} ${r.daysMissed === 1 ? "day" : "days"}`,
-        benchVal: fb.avgMissedDays,
-        benchLabel: `${fb.avgMissedDays} avg`,
-      },
-      {
-        key: "views",
-        label: "Total Views & Growth",
-        hint: "Views · Avg/Reel · Followers",
-        lowerIsBetter: false,
-        unit: "compact" as const,
-        getVal: (r: CompareRow) => r.totalViews,
-        format: (r: CompareRow) =>
-          r.totalViews !== null
-            ? `${formatCompact(r.totalViews)}${r.avgViewsPerReel !== null ? ` (${formatCompact(r.avgViewsPerReel)}/reel)` : ""}`
-            : r.followersGained !== null
-              ? `${r.followersGained >= 0 ? "+" : ""}${formatNumber(r.followersGained)} followers`
-              : "Awaiting insights",
-        benchVal: fb.avgViews,
-        benchLabel: fb.avgViews !== null ? formatCompact(fb.avgViews) : "—",
-      },
-    ];
-  }, [data, basis]);
-
-  const winsMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const p of comparedItems) map.set(p.pageId, 0);
-    if (comparedItems.length < 2) return map;
-    for (const m of coreMetrics) {
-      const vals = comparedItems
-        .map((p) => ({ id: p.pageId, v: m.getVal(p) }))
-        .filter((x): x is { id: string; v: number } => x.v !== null);
-      if (vals.length < 2) continue;
-      const best = m.lowerIsBetter
-        ? Math.min(...vals.map((x) => x.v))
-        : Math.max(...vals.map((x) => x.v));
-      if (vals.every((x) => x.v === best)) continue;
-      for (const x of vals) {
-        if (x.v === best) map.set(x.id, (map.get(x.id) ?? 0) + 1);
-      }
-    }
-    return map;
-  }, [comparedItems, coreMetrics]);
-
-  // Visual Trends Data
-  const trendData = useMemo(() => {
-    if (!data || comparedItems.length === 0) return [];
-    return data.chartDateKeys.map((dk, idx) => {
-      const pt: Record<string, string | number> = {
-        date: dk,
-        label: dk.slice(5),
-      };
-      for (const p of comparedItems) {
-        const d = p.dailySeries[idx];
-        pt[p.pageId] =
-          trendMetric === "workPct"
-            ? (d?.workPct ?? 0)
-            : trendMetric === "reels"
-              ? (d?.reels ?? 0)
-              : (d?.stories ?? 0);
-      }
-      return pt;
-    });
-  }, [data, comparedItems, trendMetric]);
-
-  const barData = useMemo(() => {
-    const src = filteredRows.length > 0 ? filteredRows : comparedItems;
-    return src.slice(0, 8).map((r) => ({
-      name: r.cityName.length > 16 ? `${r.cityName.slice(0, 15)}…` : r.cityName,
-      "Stories %": Math.min(100, r.storiesPct),
-      "Reels %": Math.min(100, r.reelsPct),
-      "Work %": r.avgDailyWorkPct ?? r.today.workPct,
-      Stories: r.storiesCount,
-      Reels: r.reelsCount,
-      Posts: r.postsCount,
-    }));
-  }, [filteredRows, comparedItems]);
+  }, [activeDataset, matrixAccountIds, matrixPerfFilter, sortBy, sortDir]);
 
   const handleExportCsv = () => {
     if (!data) return;
@@ -701,9 +611,10 @@ export default function ComparePagesPage() {
       "Missed Days",
       "Views",
       "Avg Views / Reel",
+      "Reach",
       "Followers Δ",
     ];
-    const lines = filteredRows.map((r) => [
+    const lines = matrixRows.map((r) => [
       r.ranks.overall,
       r.cityName,
       r.ownerLabel,
@@ -718,6 +629,7 @@ export default function ComparePagesPage() {
       r.daysMissed,
       r.totalViews ?? "",
       r.avgViewsPerReel ?? "",
+      r.totalReach ?? "",
       r.followersGained ?? "",
     ]);
     const csv = [headers, ...lines]
@@ -729,7 +641,7 @@ export default function ComparePagesPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `clubx-compare-${entityMode}-${data.startDateKey}.csv`;
+    a.download = `clubx-analytics-matrix-${entityMode}-${data.startDateKey}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -738,10 +650,12 @@ export default function ComparePagesPage() {
   if (!data) return null;
 
   const isPersonMode = entityMode === "person";
-  const entityNoun = isPersonMode ? "Person" : "Page";
   const entityPlural = isPersonMode ? "People" : "Pages";
-  const activeFilterCount = filterIds.length + (perfFilter !== "all" ? 1 : 0);
   const activeDateVal = selectedDate || data.selectedDateKey || data.todayKey;
+  const hasMatrixFilter =
+    matrixAccountIds.length > 0 || matrixPerfFilter !== "all";
+  const matrixFilterCount =
+    matrixAccountIds.length + (matrixPerfFilter !== "all" ? 1 : 0);
 
   const years = Array.from(
     new Set([
@@ -752,17 +666,21 @@ export default function ComparePagesPage() {
     ])
   ).sort((a, b) => b - a);
 
+  const barViewsAllZero =
+    barMetric === "views" &&
+    barData.every((d) => d["Total Views"] === 0 && d["Avg / Reel"] === 0);
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* 1. Clean 64px Top Header */}
       <PageHeaderBar
-        title="Compare Performance"
+        title="Compare All Pages"
         badges={
           <span className="glow-border glow-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-fg-muted">
             {data.rangeLabel}
           </span>
         }
-        subtitle={`Simple ${isPersonMode ? "person-by-person" : "page-by-page"} comparison · Visual trends & complete execution ranking`}
+        subtitle={`All-${isPersonMode ? "team" : "pages"} analytics, live views, execution rankings & graphs on ${basis === "day" ? "daily" : "monthly"} basis`}
         actions={
           <button
             type="button"
@@ -775,8 +693,8 @@ export default function ComparePagesPage() {
         }
       />
 
-      {/* 2. SIMPLIFIED SINGLE-ROW TOP BAR (Only 3 Clean Control Zones!) */}
-      <div className="card-panel z-20 px-3.5 py-2.5">
+      {/* 2. Clean Single-Row Basis & Entity Control Bar */}
+      <div className="card-panel px-3.5 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* LEFT: By Page vs By Person */}
           <div className="seg-group inline-flex h-9 items-center gap-0.5 rounded-lg p-1 text-xs">
@@ -788,7 +706,7 @@ export default function ComparePagesPage() {
               }`}
             >
               <Building2 className="h-3.5 w-3.5" />
-              By Page
+              All Pages
             </button>
             <button
               type="button"
@@ -802,17 +720,20 @@ export default function ComparePagesPage() {
             </button>
           </div>
 
-          {/* CENTER: Daily vs Monthly + Compact Stepper */}
+          {/* CENTER: Today / Daily vs Monthly + Stepper */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="seg-group inline-flex h-9 items-center gap-0.5 rounded-lg p-1 text-xs">
               <button
                 type="button"
-                onClick={() => setBasis("day")}
+                onClick={() => {
+                  setBasis("day");
+                  if (data.todayKey) setSelectedDate(data.todayKey);
+                }}
                 className={`inline-flex h-7 items-center rounded-md px-3 font-semibold transition-all ${
                   basis === "day" ? "seg-item-active" : "seg-item"
                 }`}
               >
-                Daily
+                Today / Daily
               </button>
               <button
                 type="button"
@@ -911,474 +832,289 @@ export default function ComparePagesPage() {
             )}
           </div>
 
-          {/* RIGHT: Single Unified Filter Popover + Sort Select */}
-          <div className="flex items-center gap-2">
-            <div className="relative" ref={filterRef}>
-              <button
-                type="button"
-                onClick={() => setFilterOpen((o) => !o)}
-                className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-all ${
-                  activeFilterCount > 0
-                    ? "chip-filter-active"
-                    : "btn-secondary-dark text-fg"
-                }`}
-              >
-                <Filter className="h-3.5 w-3.5" />
-                <span>
-                  {activeFilterCount > 0
-                    ? `Filters (${activeFilterCount})`
-                    : "Filter"}
-                </span>
-                <ChevronDown
-                  className={`h-3.5 w-3.5 opacity-60 transition-transform ${
-                    filterOpen ? "rotate-180" : ""
-                  }`}
-                />
-              </button>
-
-              {filterOpen && (
-                <div className="popover-surface absolute right-0 top-full z-40 mt-2 w-72 overflow-hidden rounded-xl">
-                  {/* Status Filter */}
-                  <div className="border-b border-border p-3">
-                    <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
-                      Performance Status
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      {STATUS_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => setPerfFilter(opt.value)}
-                          className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
-                            perfFilter === opt.value
-                              ? "bg-primary-soft font-semibold text-fg"
-                              : "text-fg-muted hover:bg-surface-3 hover:text-fg"
-                          }`}
-                        >
-                          <span>{opt.label}</span>
-                          {perfFilter === opt.value && (
-                            <Check className="h-3.5 w-3.5 text-primary-light" />
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Pages / People Vertical Checklist */}
-                  <div className="p-3">
-                    <div className="mb-2 flex items-center justify-between text-[10.5px]">
-                      <span className="font-semibold uppercase tracking-wider text-fg-subtle">
-                        Select {entityPlural} ({activeDataset.length})
-                      </span>
-                      {(filterIds.length > 0 || perfFilter !== "all") && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFilterIds([]);
-                            setPerfFilter("all");
-                          }}
-                          className="font-semibold text-primary-light hover:underline"
-                        >
-                          Reset all
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex max-h-52 flex-col gap-0.5 overflow-y-auto">
-                      {activeDataset.map((r) => {
-                        const checked = filterIds.includes(r.pageId);
-                        return (
-                          <label
-                            key={r.pageId}
-                            className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors ${
-                              checked
-                                ? "bg-primary-soft text-fg"
-                                : "text-fg-muted hover:bg-surface-3 hover:text-fg"
-                            }`}
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setFilterIds((prev) =>
-                                    prev.includes(r.pageId)
-                                      ? prev.filter((id) => id !== r.pageId)
-                                      : [...prev, r.pageId]
-                                  )
-                                }
-                                className="h-3.5 w-3.5 shrink-0 rounded border-border-strong accent-primary"
-                              />
-                              <span className="truncate font-medium text-fg">
-                                #{r.ranks.overall} {r.cityName}
-                              </span>
-                            </span>
-                            <span className="shrink-0 text-[11px] font-bold tabular-nums text-primary-light">
-                              {r.compositeScore}
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <select
-              value={sortBy}
-              onChange={(e) => {
-                const k = e.target.value as SortKey;
-                setSortBy(k);
-                setSortDir(
-                  k === "overall" || k === "cityName" || k === "daysMissed"
-                    ? "asc"
-                    : "desc"
-                );
-              }}
-              aria-label="Sort ranking"
-              className="input-dark h-9 rounded-lg px-2.5 text-xs font-semibold"
-            >
-              {SORT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  Sort: {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* RIGHT: Ranking Sort Selector */}
+          <select
+            value={sortBy}
+            onChange={(e) => {
+              const k = e.target.value as SortKey;
+              setSortBy(k);
+              setSortDir(
+                k === "overall" || k === "cityName" || k === "daysMissed"
+                  ? "asc"
+                  : "desc"
+              );
+            }}
+            aria-label="Sort execution ranking"
+            className="input-dark rounded-lg px-2.5 py-2 text-xs font-semibold leading-tight"
+          >
+            {SORT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                Sort: {opt.label}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
       {activeDataset.length === 0 ? (
         <EmptyState
           title="No Instagram pages connected yet"
-          description="Connect your city pages in Settings → Accounts to compare rankings, trends, and daily or monthly performance."
+          description="Connect your city pages in Settings → Accounts to compare all pages, live views, trends, and execution rankings."
         />
       ) : (
         <>
-          {/* 3. SECTION 1: SIDE-BY-SIDE COMPARISON (Clean Cards + 7 Clear Comparison Bars) */}
-          <div className="card-surface overflow-hidden">
-            <div className="glow-edge-b flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface-2 px-5 py-3.5">
-              <div className="flex items-center gap-2.5">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-primary-border bg-primary-soft text-primary-light">
-                  <GitCompareArrows className="h-4 w-4" />
-                </span>
-                <div>
-                  <h2 className="font-display text-[14.5px] font-semibold text-fg">
-                    Side-by-Side {entityNoun} Comparison
-                  </h2>
-                  <p className="text-[11.5px] text-fg-muted">
-                    Direct comparison across key metrics · Winning numbers highlight in green
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                {comparedItems.length >= 2 && (
-                  <button
-                    type="button"
-                    onClick={swapFirstTwo}
-                    className="btn-secondary-dark inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold"
-                  >
-                    <ArrowLeftRight className="h-3.5 w-3.5" />
-                    Swap
-                  </button>
-                )}
-                {compareIds.length < Math.min(4, activeDataset.length) && (
-                  <button
-                    type="button"
-                    onClick={addSlot}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-primary-border bg-primary-soft px-2.5 text-xs font-semibold text-primary-light transition-colors hover:bg-surface-3 hover:text-fg"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Add {entityNoun}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Clean Top Comparison Identity Cards */}
-            <div className="grid grid-cols-1 gap-3.5 border-b border-border bg-surface p-4 sm:grid-cols-2 lg:grid-cols-4">
-              {comparedItems.map((p, idx) => {
-                const wins = winsMap.get(p.pageId) ?? 0;
-                return (
-                  <div
-                    key={p.pageId}
-                    className={`glow-border glow-2 rounded-xl border border-border border-t-2 bg-surface-2 p-3.5 ${SERIES_BORDER_CLASSES[idx % SERIES_BORDER_CLASSES.length]}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-fg-subtle">
-                        <span
-                          className={`h-2 w-2 rounded-full ${SERIES_DOT_CLASSES[idx % SERIES_DOT_CLASSES.length]}`}
-                        />
-                        {entityNoun} {idx + 1}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <RankBadge rank={p.ranks.overall} />
-                        {comparedItems.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => removeSlot(idx)}
-                            aria-label={`Remove ${p.cityName}`}
-                            className="rounded p-0.5 text-fg-subtle hover:bg-surface-3 hover:text-fg"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <select
-                      value={p.pageId}
-                      onChange={(e) => replaceSlot(idx, e.target.value)}
-                      aria-label={`Select ${entityNoun} ${idx + 1}`}
-                      className="input-dark mt-2.5 w-full rounded-lg px-2.5 py-1.5 text-xs font-semibold text-fg"
-                    >
-                      {activeDataset.map((opt) => (
-                        <option key={opt.pageId} value={opt.pageId}>
-                          #{opt.ranks.overall} {opt.cityName}
-                        </option>
-                      ))}
-                    </select>
-
-                    <div className="mt-2 truncate text-[11px] text-fg-muted">
-                      {!isPersonMode && p.username ? `@${p.username} · ` : ""}
-                      {p.ownerLabel}
-                    </div>
-
-                    {/* Clean 3-stat mini summary */}
-                    <div className="mt-3 grid grid-cols-3 gap-1.5 border-t border-border pt-2.5 text-center">
-                      <div className="rounded-lg bg-surface px-1.5 py-1.5">
-                        <div className="text-[10px] text-fg-subtle">Score</div>
-                        <div className="mt-0.5 text-xs font-bold tabular-nums text-primary-light">
-                          {p.compositeScore}
-                        </div>
-                      </div>
-                      <div className="rounded-lg bg-surface px-1.5 py-1.5">
-                        <div className="text-[10px] text-fg-subtle">Stories</div>
-                        <div className="mt-0.5 text-xs font-bold tabular-nums text-fg">
-                          {p.storiesCount}
-                        </div>
-                      </div>
-                      <div className="rounded-lg bg-surface px-1.5 py-1.5">
-                        <div className="text-[10px] text-fg-subtle">Reels</div>
-                        <div className="mt-0.5 text-xs font-bold tabular-nums text-fg">
-                          {p.reelsCount}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-2.5 flex items-center justify-between text-[11px]">
-                      {comparedItems.length >= 2 ? (
-                        <span
-                          className={`inline-flex items-center gap-1 font-semibold ${
-                            wins > 0 ? "text-success" : "text-fg-muted"
-                          }`}
-                        >
-                          <Sparkles className="h-3 w-3" />
-                          Leads {wins}/7 metrics
-                        </span>
-                      ) : (
-                        <DailyStatusChip status={p.today.status} compact />
-                      )}
-                      {!isPersonMode && (
-                        <Link
-                          href={`/pages/${p.pageId}`}
-                          className="font-semibold text-primary-light hover:underline"
-                        >
-                          Full Report →
-                        </Link>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {/* Clean Benchmark / Multi-page readiness card when only 1 exists */}
-              {activeDataset.length === 1 && (
-                <div className="flex flex-col justify-between rounded-xl border border-dashed border-border-strong bg-surface-2/60 p-4 sm:col-span-1 lg:col-span-3">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-fg">
-                      <Users className="h-4 w-4 text-primary-light" />
-                      Comparing Against Daily Target ({data.defaultStoryMin} Stories + {data.defaultReelMin} Reels)
-                    </div>
-                    <p className="max-w-2xl text-xs leading-relaxed text-fg-muted">
-                      Right now <strong className="text-fg">{activeDataset[0].cityName}</strong> is your only connected account. As soon as you add your remaining city pages in{" "}
-                      <Link
-                        href="/settings"
-                        className="font-semibold text-primary-light hover:underline"
-                      >
-                        Settings → Accounts
-                      </Link>
-                      , you can pick any 2 to 4 pages or team members side-by-side here with automatic green winner highlights and live differences.
-                    </p>
-                  </div>
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <Link
-                      href="/settings"
-                      className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Connect More City Pages
-                    </Link>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Clean 7-Row Core Comparison Matrix */}
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-border bg-surface-2 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
-                    <th className="w-[210px] px-5 py-2.5">Metric</th>
-                    {comparedItems.map((p, idx) => (
-                      <th key={p.pageId} className="min-w-[180px] px-4 py-2.5">
-                        <div className="flex items-center gap-1.5 text-fg">
-                          <span
-                            className={`h-2 w-2 shrink-0 rounded-full ${SERIES_DOT_CLASSES[idx % SERIES_DOT_CLASSES.length]}`}
-                          />
-                          <span className="truncate">{p.cityName}</span>
-                        </div>
-                      </th>
-                    ))}
-                    <th className="min-w-[125px] border-l border-border px-4 py-2.5 text-right text-fg-muted">
-                      {comparedItems.length === 2 ? "Difference" : "Fleet Avg"}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border bg-surface">
-                  {coreMetrics.map((m) => {
-                    const rawVals = comparedItems.map((p) => m.getVal(p));
-                    const validVals = rawVals.filter(
-                      (v): v is number => v !== null
-                    );
-                    const best =
-                      validVals.length >= 2
-                        ? m.lowerIsBetter
-                          ? Math.min(...validVals)
-                          : Math.max(...validVals)
-                        : null;
-                    const tied =
-                      best !== null && validVals.every((v) => v === best);
-                    const maxBar = Math.max(
-                      1,
-                      ...validVals.map((v) => Math.abs(v)),
-                      m.benchVal !== null ? Math.abs(m.benchVal) : 0
-                    );
-
-                    const diffVal =
-                      comparedItems.length === 2 &&
-                      rawVals[0] !== null &&
-                      rawVals[1] !== null
-                        ? rawVals[0] - rawVals[1]
-                        : null;
-                    const diffGood =
-                      diffVal !== null &&
-                      diffVal !== 0 &&
-                      (m.lowerIsBetter ? diffVal < 0 : diffVal > 0);
-                    const diffBad =
-                      diffVal !== null &&
-                      diffVal !== 0 &&
-                      (m.lowerIsBetter ? diffVal > 0 : diffVal < 0);
-
-                    return (
-                      <tr
-                        key={m.key}
-                        className="transition-colors duration-150 hover:bg-surface-3"
-                      >
-                        <td className="px-5 py-3">
-                          <div className="font-semibold text-fg">{m.label}</div>
-                          <div className="text-[10.5px] text-fg-subtle">
-                            {m.hint}
-                          </div>
-                        </td>
-                        {comparedItems.map((p, idx) => {
-                          const v = rawVals[idx];
-                          const isWinner = !tied && best !== null && v === best;
-                          const pct =
-                            v !== null && v > 0
-                              ? Math.min(100, Math.max(5, Math.round((v / maxBar) * 100)))
-                              : 0;
-                          return (
-                            <td
-                              key={p.pageId}
-                              className={`px-4 py-3 align-middle ${
-                                isWinner ? "bg-success-soft/35" : ""
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span
-                                  className={`font-semibold tabular-nums ${
-                                    isWinner ? "text-success" : "text-fg"
-                                  }`}
-                                >
-                                  {m.format(p)}
-                                </span>
-                                {isWinner && (
-                                  <Check className="h-3.5 w-3.5 shrink-0 text-success" />
-                                )}
-                              </div>
-                              {v !== null && (
-                                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
-                                  <div
-                                    className="h-full rounded-full transition-all duration-300"
-                                    style={{
-                                      width: `${pct}%`,
-                                      backgroundColor: isWinner
-                                        ? "var(--success)"
-                                        : SERIES_COLORS[idx % SERIES_COLORS.length],
-                                    }}
-                                  />
-                                </div>
-                              )}
-                            </td>
-                          );
-                        })}
-                        <td className="border-l border-border px-4 py-3 text-right tabular-nums">
-                          {comparedItems.length === 2 ? (
-                            <span
-                              className={`inline-flex rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                                diffGood
-                                  ? "bg-success-soft text-success"
-                                  : diffBad
-                                    ? "bg-danger-soft text-danger"
-                                    : "text-fg-subtle"
-                              }`}
-                            >
-                              {formatDiff(diffVal, m.unit)}
-                            </span>
-                          ) : (
-                            <span className="font-medium text-fg-muted">
-                              {m.benchLabel}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+          {/* 3. ALL-PAGES ANALYTICS SUMMARY KPI STRIP (5 Clean Cards) */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+            <MetricCard
+              label={basis === "day" ? "Daily Views" : "Total Views"}
+              value={formatCompact(fleetTotals.totalViews)}
+              badge={data.rangeLabel}
+              subtext={
+                fleetTotals.totalViews !== null
+                  ? `${formatCompact(fleetTotals.avgViewsPerReel)}/reel${fleetTotals.totalReach !== null ? ` · ${formatCompact(fleetTotals.totalReach)} reach` : ""}`
+                  : "No views recorded in period"
+              }
+              tone="accent"
+              icon={<Eye className="h-3.5 w-3.5" />}
+            />
+            <MetricCard
+              label="Stories Shared"
+              value={`${formatNumber(fleetTotals.totalStories)}/${formatNumber(fleetTotals.storiesTarget)}`}
+              badge={`${fleetTotals.storiesPct}%`}
+              subtext={`Across ${activeDataset.length} ${activeDataset.length === 1 ? (isPersonMode ? "person" : "page") : entityPlural.toLowerCase()}`}
+              tone={
+                fleetTotals.storiesPct >= 80
+                  ? "success"
+                  : fleetTotals.storiesPct >= 40
+                    ? "warning"
+                    : "danger"
+              }
+              icon={<Images className="h-3.5 w-3.5" />}
+            />
+            <MetricCard
+              label="Reels & Posts"
+              value={`${formatNumber(fleetTotals.totalReels)}/${formatNumber(fleetTotals.reelsTarget)}`}
+              badge={`${fleetTotals.reelsPct}%`}
+              subtext={
+                fleetTotals.totalPosts > 0
+                  ? `+${formatNumber(fleetTotals.totalPosts)} feed posts / carousels`
+                  : `Target ${data.defaultReelMin} reels/day per page`
+              }
+              tone={
+                fleetTotals.reelsPct >= 80
+                  ? "success"
+                  : fleetTotals.reelsPct >= 40
+                    ? "warning"
+                    : "danger"
+              }
+              icon={<Film className="h-3.5 w-3.5" />}
+            />
+            <MetricCard
+              label="Fleet Compliance"
+              value={formatPct(fleetTotals.avgCompliance)}
+              badge={`Score ${fleetTotals.avgScore}/100`}
+              subtext={`Avg work ${formatPct(fleetTotals.avgWorkPct)} · ${data.fleetBenchmarks.avgMissedDays} missed avg`}
+              tone={
+                (fleetTotals.avgCompliance ?? 0) >= 80
+                  ? "success"
+                  : (fleetTotals.avgCompliance ?? 0) >= 50
+                    ? "warning"
+                    : "danger"
+              }
+              icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+            />
+            <MetricCard
+              label={isPersonMode ? "Top Performer" : "Top Ranked"}
+              value={fleetTotals.topPerformer?.cityName ?? "—"}
+              badge={
+                fleetTotals.topPerformer
+                  ? `#1`
+                  : undefined
+              }
+              subtext={
+                fleetTotals.topPerformer
+                  ? `Score ${fleetTotals.topPerformer.compositeScore}/100 · ${formatCompact(fleetTotals.topPerformer.totalViews)} views · ${fleetTotals.topPerformer.reelsCount}r`
+                  : "No data"
+              }
+              tone="accent"
+              icon={<Trophy className="h-3.5 w-3.5" />}
+            />
           </div>
 
-          {/* 4. SECTION 2: VISUAL TRENDS (Clean 2-Column Charts) */}
+          {/* 4. ALL-PAGES ANALYTICS GRAPHS (2-Column Grid) */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {/* Left: Day-by-Day Visual Trend */}
+            {/* Left Graph: All Pages Views, Target % & Volume Comparison */}
             <div className="card-surface p-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-display text-[14px] font-semibold text-fg">
-                    Performance Trend
-                  </h3>
+                  <h2 className="font-display text-[14px] font-semibold text-fg">
+                    All-{isPersonMode ? "Team" : "Pages"} Analytics Comparison
+                  </h2>
                   <p className="text-[11.5px] text-fg-muted">
-                    {basis === "day"
-                      ? `7-day trend ending ${activeDateVal}`
-                      : `Daily progression across ${data.rangeLabel}`}
+                    Comparing all {activeDataset.length}{" "}
+                    {activeDataset.length === 1
+                      ? isPersonMode
+                        ? "person"
+                        : "page"
+                      : entityPlural.toLowerCase()}{" "}
+                    across {data.rangeLabel}
                   </p>
                 </div>
                 <div className="seg-group inline-flex h-8 items-center gap-0.5 rounded-lg p-0.5 text-[11px]">
                   {(
                     [
+                      { id: "views", label: "Views" },
+                      { id: "target", label: "Target %" },
+                      { id: "volume", label: "Volume" },
+                    ] as const
+                  ).map((bm) => (
+                    <button
+                      key={bm.id}
+                      type="button"
+                      onClick={() => setBarMetric(bm.id)}
+                      className={`inline-flex h-7 items-center rounded-md px-2.5 font-semibold transition-all ${
+                        barMetric === bm.id ? "seg-item-active" : "seg-item"
+                      }`}
+                    >
+                      {bm.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="w-full" style={{ height: 250 }}>
+                {barData.length === 0 || barViewsAllZero ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-1 text-center text-xs text-fg-muted">
+                    <span>
+                      {barViewsAllZero
+                        ? `No reel views recorded for ${data.rangeLabel} yet.`
+                        : "No comparison data available."}
+                    </span>
+                    {barViewsAllZero && (
+                      <button
+                        type="button"
+                        onClick={() => setBarMetric("target")}
+                        className="mt-1 text-[11.5px] font-semibold text-primary-light hover:underline"
+                      >
+                        Switch to Target % view →
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={250}>
+                    <BarChart
+                      data={barData}
+                      margin={{ top: 8, right: 10, left: -12, bottom: 2 }}
+                      barGap={8}
+                    >
+                      <CartesianGrid
+                        stroke="var(--chart-grid)"
+                        strokeDasharray="3 3"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="name"
+                        tick={{ fill: "var(--text-muted)", fontSize: 11 }}
+                        axisLine={{ stroke: "var(--border)" }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tick={{ fill: "var(--text-faint)", fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        unit={barMetric === "target" ? "%" : ""}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "var(--surface-3)",
+                          border: "1px solid var(--border-strong)",
+                          borderRadius: "10px",
+                          color: "var(--text)",
+                          fontSize: "12px",
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: "11.5px" }} />
+                      {barMetric === "views" ? (
+                        <>
+                          <Bar
+                            dataKey="Total Views"
+                            fill="var(--primary)"
+                            radius={[6, 6, 0, 0]}
+                            maxBarSize={44}
+                          />
+                          <Bar
+                            dataKey="Avg / Reel"
+                            fill="var(--chart-secondary-solid)"
+                            radius={[6, 6, 0, 0]}
+                            maxBarSize={44}
+                          />
+                        </>
+                      ) : barMetric === "target" ? (
+                        <>
+                          <Bar
+                            dataKey="Stories %"
+                            fill="var(--primary)"
+                            radius={[6, 6, 0, 0]}
+                            maxBarSize={40}
+                          />
+                          <Bar
+                            dataKey="Reels %"
+                            fill="var(--info)"
+                            radius={[6, 6, 0, 0]}
+                            maxBarSize={40}
+                          />
+                          <Bar
+                            dataKey="Work %"
+                            fill="var(--success)"
+                            radius={[6, 6, 0, 0]}
+                            maxBarSize={40}
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <Bar
+                            dataKey="Stories"
+                            fill="var(--primary)"
+                            radius={[6, 6, 0, 0]}
+                            maxBarSize={40}
+                          />
+                          <Bar
+                            dataKey="Reels"
+                            fill="var(--info)"
+                            radius={[6, 6, 0, 0]}
+                            maxBarSize={40}
+                          />
+                          <Bar
+                            dataKey="Posts"
+                            fill="var(--warning)"
+                            radius={[6, 6, 0, 0]}
+                            maxBarSize={40}
+                          />
+                        </>
+                      )}
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            {/* Right Graph: Daily Progression Trend across Pages */}
+            <div className="card-surface p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-[14px] font-semibold text-fg">
+                    Daily Trend
+                  </h2>
+                  <p className="text-[11.5px] text-fg-muted">
+                    {basis === "day"
+                      ? `7-day trend ending ${activeDateVal}`
+                      : `Daily progression · ${data.rangeLabel}`}
+                  </p>
+                </div>
+                <div className="seg-group inline-flex h-8 items-center gap-0.5 rounded-lg p-0.5 text-[11px]">
+                  {(
+                    [
+                      { id: "views", label: "Views" },
                       { id: "workPct", label: "Work %" },
                       { id: "reels", label: "Reels" },
                       { id: "stories", label: "Stories" },
@@ -1388,7 +1124,7 @@ export default function ComparePagesPage() {
                       key={tm.id}
                       type="button"
                       onClick={() => setTrendMetric(tm.id)}
-                      className={`inline-flex h-7 items-center rounded-md px-2.5 font-semibold transition-all ${
+                      className={`inline-flex h-7 items-center rounded-md px-2 font-semibold whitespace-nowrap transition-all ${
                         trendMetric === tm.id ? "seg-item-active" : "seg-item"
                       }`}
                     >
@@ -1398,22 +1134,22 @@ export default function ComparePagesPage() {
                 </div>
               </div>
 
-              <div className="h-[240px] w-full">
+              <div className="w-full" style={{ height: 250 }}>
                 {trendData.length === 0 ? (
                   <div className="flex h-full items-center justify-center text-xs text-fg-muted">
                     No trend data available for this period.
                   </div>
                 ) : (
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height={250}>
                     <AreaChart
                       data={trendData}
-                      margin={{ top: 8, right: 10, left: -14, bottom: 2 }}
+                      margin={{ top: 8, right: 10, left: -12, bottom: 2 }}
                     >
                       <defs>
-                        {comparedItems.map((p, idx) => (
+                        {trendSeriesEntities.map((p, idx) => (
                           <linearGradient
                             key={p.pageId}
-                            id={`trendFill-${idx}`}
+                            id={`allTrendFill-${idx}`}
                             x1="0"
                             y1="0"
                             x2="0"
@@ -1467,14 +1203,14 @@ export default function ComparePagesPage() {
                         }}
                       />
                       <Legend wrapperStyle={{ fontSize: "11.5px" }} />
-                      {comparedItems.map((p, idx) => (
+                      {trendSeriesEntities.map((p, idx) => (
                         <Area
                           key={p.pageId}
                           type="monotone"
                           dataKey={p.pageId}
                           name={p.cityName}
                           stroke={SERIES_COLORS[idx % SERIES_COLORS.length]}
-                          fill={`url(#trendFill-${idx})`}
+                          fill={`url(#allTrendFill-${idx})`}
                           strokeWidth={2.25}
                           dot={{ r: 3 }}
                           activeDot={{ r: 5 }}
@@ -1485,170 +1221,264 @@ export default function ComparePagesPage() {
                 )}
               </div>
             </div>
-
-            {/* Right: Side-by-Side Execution Bar Comparison */}
-            <div className="card-surface p-5">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="font-display text-[14px] font-semibold text-fg">
-                    Target &amp; Volume Comparison
-                  </h3>
-                  <p className="text-[11.5px] text-fg-muted">
-                    Visual breakdown across {data.rangeLabel}
-                  </p>
-                </div>
-                <div className="seg-group inline-flex h-8 items-center gap-0.5 rounded-lg p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setBarMetric("target")}
-                    className={`inline-flex h-7 items-center rounded-md px-2.5 font-semibold transition-all ${
-                      barMetric === "target" ? "seg-item-active" : "seg-item"
-                    }`}
-                  >
-                    Target %
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBarMetric("volume")}
-                    className={`inline-flex h-7 items-center rounded-md px-2.5 font-semibold transition-all ${
-                      barMetric === "volume" ? "seg-item-active" : "seg-item"
-                    }`}
-                  >
-                    Volume
-                  </button>
-                </div>
-              </div>
-
-              <div className="h-[240px] w-full">
-                {barData.length === 0 ? (
-                  <div className="flex h-full items-center justify-center text-xs text-fg-muted">
-                    No comparison data available.
-                  </div>
-                ) : (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={barData}
-                      margin={{ top: 8, right: 10, left: -14, bottom: 2 }}
-                      barGap={8}
-                    >
-                      <CartesianGrid
-                        stroke="var(--chart-grid)"
-                        strokeDasharray="3 3"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="name"
-                        tick={{ fill: "var(--text-muted)", fontSize: 11 }}
-                        axisLine={{ stroke: "var(--border)" }}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tick={{ fill: "var(--text-faint)", fontSize: 11 }}
-                        axisLine={false}
-                        tickLine={false}
-                        unit={barMetric === "target" ? "%" : ""}
-                      />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: "var(--surface-3)",
-                          border: "1px solid var(--border-strong)",
-                          borderRadius: "10px",
-                          color: "var(--text)",
-                          fontSize: "12px",
-                        }}
-                      />
-                      <Legend wrapperStyle={{ fontSize: "11.5px" }} />
-                      {barMetric === "target" ? (
-                        <>
-                          <Bar
-                            dataKey="Stories %"
-                            fill="var(--primary)"
-                            radius={[6, 6, 0, 0]}
-                            maxBarSize={42}
-                          />
-                          <Bar
-                            dataKey="Reels %"
-                            fill="var(--info)"
-                            radius={[6, 6, 0, 0]}
-                            maxBarSize={42}
-                          />
-                          <Bar
-                            dataKey="Work %"
-                            fill="var(--success)"
-                            radius={[6, 6, 0, 0]}
-                            maxBarSize={42}
-                          />
-                        </>
-                      ) : (
-                        <>
-                          <Bar
-                            dataKey="Stories"
-                            fill="var(--primary)"
-                            radius={[6, 6, 0, 0]}
-                            maxBarSize={42}
-                          />
-                          <Bar
-                            dataKey="Reels"
-                            fill="var(--info)"
-                            radius={[6, 6, 0, 0]}
-                            maxBarSize={42}
-                          />
-                          <Bar
-                            dataKey="Posts"
-                            fill="var(--warning)"
-                            radius={[6, 6, 0, 0]}
-                            maxBarSize={42}
-                          />
-                        </>
-                      )}
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            </div>
           </div>
 
-          {/* 5. SECTION 3: CLEAN 8-COLUMN COMPLETE RANKING & EXECUTION TABLE (AT THE BOTTOM, ZERO OVERFLOW!) */}
-          <div className="card-surface overflow-hidden">
-            <div className="glow-edge-b flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2 px-5 py-3.5">
+          {/* 5. COMPLETE FLEET EXECUTION RANKING MATRIX (WITH DEDICATED PER-ACCOUNT MATRIX FILTER) */}
+          <div className="card-surface overflow-visible">
+            <div className="glow-edge-b flex flex-wrap items-center justify-between gap-3 rounded-t-[13px] border-b border-border bg-surface-2 px-5 py-3.5">
               <div className="flex items-center gap-2.5">
                 <Layers className="h-4 w-4 text-primary-light" />
                 <div>
                   <h2 className="font-display text-[14.5px] font-semibold text-fg">
-                    Complete {isPersonMode ? "Team" : "Fleet"} Execution Ranking
+                    Complete {isPersonMode ? "Team" : "Fleet"} Execution Matrix
                   </h2>
                   <p className="text-[11.5px] text-fg-muted">
-                    {filteredRows.length} of {activeDataset.length}{" "}
-                    {entityPlural.toLowerCase()} · Check any row to pin into Side-by-Side Comparison &amp; Charts above
+                    Showing {matrixRows.length} of {activeDataset.length}{" "}
+                    {entityPlural.toLowerCase()} &middot; Full analytics, views &amp; execution rank for {data.rangeLabel}
                   </p>
                 </div>
               </div>
-              <span className="rounded-md border border-border bg-surface px-2.5 py-1 text-[11px] font-semibold tabular-nums text-fg-muted">
-                Pinned: {comparedItems.length}/4
-              </span>
+
+              {/* Matrix-Only Per-Account & Status Filter */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative" ref={matrixFilterRef}>
+                  <button
+                    type="button"
+                    onClick={() => setMatrixFilterOpen((o) => !o)}
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-all ${
+                      hasMatrixFilter
+                        ? "border border-primary-border bg-primary-soft text-primary-light hover:bg-surface-3"
+                        : "btn-secondary-dark text-fg"
+                    }`}
+                  >
+                    <Filter className="h-3.5 w-3.5" />
+                    <span>
+                      {matrixAccountIds.length === 1
+                        ? activeDataset.find((r) => r.pageId === matrixAccountIds[0])
+                            ?.cityName ?? "1 Account"
+                        : matrixAccountIds.length > 1
+                          ? `${matrixAccountIds.length} Accounts`
+                          : "Filter Matrix"}
+                    </span>
+                    {matrixFilterCount > 0 && (
+                      <span className="rounded bg-primary px-1.5 py-0.2 text-[10px] font-bold tabular-nums text-on-accent">
+                        {matrixFilterCount}
+                      </span>
+                    )}
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 opacity-60 transition-transform ${
+                        matrixFilterOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {matrixFilterOpen && (
+                    <div className="popover-surface absolute right-0 top-full z-40 mt-2 w-72 overflow-hidden rounded-xl p-3 space-y-3">
+                      {/* Per-Account Vertical Checklist */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <span className="font-semibold uppercase tracking-wider text-fg-subtle">
+                            Per-Account Matrix ({activeDataset.length})
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMatrixAccountIds(
+                                  matrixPickerCandidates.map((r) => r.pageId)
+                                )
+                              }
+                              className="font-semibold text-primary-light hover:underline"
+                            >
+                              All
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMatrixAccountIds([])}
+                              className="text-fg-muted hover:text-fg"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        </div>
+
+                        {activeDataset.length > 5 && (
+                          <div className="relative">
+                            <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-fg-subtle" />
+                            <input
+                              type="text"
+                              value={matrixSearch}
+                              onChange={(e) => setMatrixSearch(e.target.value)}
+                              placeholder={`Find ${isPersonMode ? "person" : "account"}...`}
+                              className="input-dark w-full rounded-md py-1 pl-7 pr-2 text-xs"
+                            />
+                          </div>
+                        )}
+
+                        <div className="flex max-h-52 flex-col gap-0.5 overflow-y-auto">
+                          {matrixPickerCandidates.map((r) => {
+                            const checked = matrixAccountIds.includes(r.pageId);
+                            return (
+                              <label
+                                key={r.pageId}
+                                className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors ${
+                                  checked
+                                    ? "bg-primary-soft text-fg"
+                                    : "text-fg-muted hover:bg-surface-3 hover:text-fg"
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setMatrixAccountIds((prev) =>
+                                        prev.includes(r.pageId)
+                                          ? prev.filter((id) => id !== r.pageId)
+                                          : [...prev, r.pageId]
+                                      )
+                                    }
+                                    className="h-3.5 w-3.5 shrink-0 rounded border-border-strong accent-primary"
+                                  />
+                                  <span className="truncate font-medium text-fg">
+                                    #{r.ranks.overall} {r.cityName}
+                                  </span>
+                                </span>
+                                <span className="shrink-0 text-[10.5px] font-semibold tabular-nums text-fg-subtle">
+                                  {formatCompact(r.totalViews)} views
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Performance Status Filter */}
+                      <div className="border-t border-border pt-2.5 space-y-1.5">
+                        <div className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+                          Performance Level
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          {STATUS_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setMatrixPerfFilter(opt.value)}
+                              className={`flex items-center justify-between rounded-md px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                                matrixPerfFilter === opt.value
+                                  ? "chip-filter-active"
+                                  : "chip-filter"
+                              }`}
+                            >
+                              <span className="truncate">{opt.label}</span>
+                              {matrixPerfFilter === opt.value && (
+                                <Check className="h-3 w-3 shrink-0" />
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {hasMatrixFilter && (
+                        <div className="border-t border-border pt-2 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMatrixAccountIds([]);
+                              setMatrixPerfFilter("all");
+                              setMatrixSearch("");
+                              setMatrixFilterOpen(false);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-primary-light hover:bg-primary-soft"
+                          >
+                            <X className="h-3 w-3" /> Reset matrix filter
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {hasMatrixFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMatrixAccountIds([]);
+                      setMatrixPerfFilter("all");
+                      setMatrixSearch("");
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-primary-light transition-colors hover:bg-primary-soft hover:text-fg"
+                  >
+                    <X className="h-3.5 w-3.5" /> Reset
+                  </button>
+                )}
+              </div>
             </div>
 
-            {filteredRows.length === 0 ? (
+            {/* Active Matrix Filter Chips Strip */}
+            {hasMatrixFilter && (
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-border bg-surface px-5 py-2">
+                <span className="text-[11px] font-medium text-fg-muted">
+                  Matrix filter:
+                </span>
+                {matrixPerfFilter !== "all" && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary-light">
+                    {STATUS_OPTIONS.find((s) => s.value === matrixPerfFilter)?.label}
+                    <button
+                      type="button"
+                      onClick={() => setMatrixPerfFilter("all")}
+                      className="hover:text-fg"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                )}
+                {matrixAccountIds.map((pid) => {
+                  const row = activeDataset.find((r) => r.pageId === pid);
+                  if (!row) return null;
+                  return (
+                    <span
+                      key={pid}
+                      className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary-light"
+                    >
+                      {row.cityName}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMatrixAccountIds((prev) =>
+                            prev.filter((id) => id !== pid)
+                          )
+                        }
+                        className="hover:text-fg"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            {matrixRows.length === 0 ? (
               <div className="p-8 text-center text-xs text-fg-muted">
-                No {entityPlural.toLowerCase()} match your active filters.{" "}
+                No {entityPlural.toLowerCase()} match your active matrix filter.{" "}
                 <button
                   type="button"
                   onClick={() => {
-                    setFilterIds([]);
-                    setPerfFilter("all");
+                    setMatrixAccountIds([]);
+                    setMatrixPerfFilter("all");
                   }}
                   className="font-semibold text-primary-light hover:underline"
                 >
-                  Clear filters
+                  Clear filter
                 </button>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto rounded-b-[13px]">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-border bg-surface-2 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle whitespace-nowrap">
-                      <th className="w-12 px-4 py-3 text-center">Compare</th>
-                      <th className="w-16 px-3 py-3">
+                      <th className="w-16 px-4 py-3">
                         <button
                           type="button"
                           onClick={() => toggleSort("overall")}
@@ -1658,7 +1488,7 @@ export default function ComparePagesPage() {
                           <ArrowUpDown className="h-3 w-3" />
                         </button>
                       </th>
-                      <th className="min-w-[200px] px-3 py-3">
+                      <th className="min-w-[190px] px-3 py-3">
                         <button
                           type="button"
                           onClick={() => toggleSort("cityName")}
@@ -1668,7 +1498,7 @@ export default function ComparePagesPage() {
                           <ArrowUpDown className="h-3 w-3" />
                         </button>
                       </th>
-                      <th className="px-4 py-3 text-right">
+                      <th className="px-3.5 py-3 text-right">
                         <button
                           type="button"
                           onClick={() => toggleSort("compositeScore")}
@@ -1678,7 +1508,7 @@ export default function ComparePagesPage() {
                           <ArrowUpDown className="h-3 w-3" />
                         </button>
                       </th>
-                      <th className="px-4 py-3 text-right">
+                      <th className="px-3.5 py-3 text-right">
                         <button
                           type="button"
                           onClick={() => toggleSort("compliancePct")}
@@ -1688,7 +1518,7 @@ export default function ComparePagesPage() {
                           <ArrowUpDown className="h-3 w-3" />
                         </button>
                       </th>
-                      <th className="px-4 py-3 text-right">
+                      <th className="px-3.5 py-3 text-right">
                         <button
                           type="button"
                           onClick={() => toggleSort("storiesCount")}
@@ -1698,7 +1528,7 @@ export default function ComparePagesPage() {
                           <ArrowUpDown className="h-3 w-3" />
                         </button>
                       </th>
-                      <th className="px-4 py-3 text-right">
+                      <th className="px-3.5 py-3 text-right">
                         <button
                           type="button"
                           onClick={() => toggleSort("reelsCount")}
@@ -1708,23 +1538,24 @@ export default function ComparePagesPage() {
                           <ArrowUpDown className="h-3 w-3" />
                         </button>
                       </th>
-                      <th className="px-5 py-3 text-right">
+                      <th className="px-3.5 py-3 text-right">
                         <button
                           type="button"
                           onClick={() => toggleSort("totalViews")}
                           className="inline-flex items-center justify-end gap-1 hover:text-fg"
                         >
-                          Views &amp; Top Reel
+                          Views &amp; Reach
                           <ArrowUpDown className="h-3 w-3" />
                         </button>
+                      </th>
+                      <th className="px-4 py-3 text-right">
+                        Top Reel &amp; Today
                       </th>
                     </tr>
                   </thead>
 
                   <tbody className="divide-y divide-border bg-surface">
-                    {filteredRows.map((r) => {
-                      const pinnedIdx = compareIds.indexOf(r.pageId);
-                      const isPinned = pinnedIdx !== -1;
+                    {matrixRows.map((r) => {
                       const postsSummary = formatPostsCarouselsSummary(
                         r.carouselsCount,
                         r.singlePostsCount
@@ -1732,29 +1563,13 @@ export default function ComparePagesPage() {
                       return (
                         <tr
                           key={r.pageId}
-                          className={`transition-colors duration-150 hover:bg-surface-3 ${
-                            isPinned ? "bg-primary-soft/15" : ""
-                          }`}
+                          className="transition-colors duration-150 hover:bg-surface-3"
                         >
-                          <td className="px-4 py-3.5 text-center">
-                            <input
-                              type="checkbox"
-                              checked={isPinned}
-                              onChange={() => togglePin(r.pageId)}
-                              aria-label={`Compare ${r.cityName}`}
-                              className="h-3.5 w-3.5 cursor-pointer rounded border-border-strong accent-primary"
-                            />
-                          </td>
-                          <td className="px-3 py-3.5">
+                          <td className="px-4 py-3.5">
                             <RankBadge rank={r.ranks.overall} />
                           </td>
                           <td className="px-3 py-3.5">
                             <div className="flex items-center gap-1.5">
-                              {isPinned && (
-                                <span
-                                  className={`h-2 w-2 shrink-0 rounded-full ${SERIES_DOT_CLASSES[pinnedIdx % SERIES_DOT_CLASSES.length]}`}
-                                />
-                              )}
                               {isPersonMode ? (
                                 <span className="text-[13px] font-semibold text-fg">
                                   {r.cityName}
@@ -1771,12 +1586,12 @@ export default function ComparePagesPage() {
                                 <PageStatusChip status={r.status} />
                               )}
                             </div>
-                            <div className="mt-0.5 max-w-[260px] truncate text-[11px] text-fg-muted">
+                            <div className="mt-0.5 max-w-[240px] truncate text-[11px] text-fg-muted">
                               {!isPersonMode && r.username ? `@${r.username} · ` : ""}
                               {r.ownerLabel}
                             </div>
                           </td>
-                          <td className="px-4 py-3.5 text-right tabular-nums">
+                          <td className="px-3.5 py-3.5 text-right tabular-nums">
                             <div className="text-[13px] font-bold text-primary-light">
                               {r.compositeScore}
                               <span className="text-[10.5px] font-normal text-fg-subtle">
@@ -1790,7 +1605,7 @@ export default function ComparePagesPage() {
                               />
                             </div>
                           </td>
-                          <td className="px-4 py-3.5 text-right tabular-nums">
+                          <td className="px-3.5 py-3.5 text-right tabular-nums">
                             <div className="flex items-center justify-end gap-1.5">
                               <span
                                 className={`font-semibold ${
@@ -1825,7 +1640,7 @@ export default function ComparePagesPage() {
                               )}
                             </div>
                           </td>
-                          <td className="px-4 py-3.5 text-right tabular-nums">
+                          <td className="px-3.5 py-3.5 text-right tabular-nums">
                             <div className="font-semibold text-fg">
                               {formatNumber(r.storiesCount)}
                               <span className="ml-1 text-[10.5px] font-normal text-fg-subtle">
@@ -1846,7 +1661,7 @@ export default function ComparePagesPage() {
                               </span>
                             </div>
                           </td>
-                          <td className="px-4 py-3.5 text-right tabular-nums">
+                          <td className="px-3.5 py-3.5 text-right tabular-nums">
                             <div className="font-semibold text-fg">
                               {formatNumber(r.reelsCount)} Reels
                               {postsSummary && (
@@ -1869,12 +1684,22 @@ export default function ComparePagesPage() {
                               </span>
                             </div>
                           </td>
-                          <td className="px-5 py-3.5 text-right tabular-nums">
+                          <td className="px-3.5 py-3.5 text-right tabular-nums">
                             <div className="font-semibold text-fg">
                               {formatCompact(r.totalViews)}
+                              {r.avgViewsPerReel !== null && (
+                                <span className="ml-1 text-[10.5px] font-normal text-fg-subtle">
+                                  ({formatCompact(r.avgViewsPerReel)}/reel)
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 flex items-center justify-end gap-1.5 text-[10.5px] text-fg-muted">
+                              {r.totalReach !== null && (
+                                <span>{formatCompact(r.totalReach)} reach</span>
+                              )}
                               {r.followersGained !== null && (
                                 <span
-                                  className={`ml-1.5 text-[10.5px] font-semibold ${
+                                  className={`font-semibold ${
                                     r.followersGained >= 0
                                       ? "text-success"
                                       : "text-danger"
@@ -1885,7 +1710,9 @@ export default function ComparePagesPage() {
                                 </span>
                               )}
                             </div>
-                            <div className="mt-1 flex items-center justify-end">
+                          </td>
+                          <td className="px-4 py-3.5 text-right">
+                            <div className="flex flex-col items-end gap-1">
                               {r.topReel?.permalink ? (
                                 <a
                                   href={r.topReel.permalink}
@@ -1901,6 +1728,11 @@ export default function ComparePagesPage() {
                                       "Reel"
                                     ).slice(0, 6)}
                                   </span>
+                                  {r.topReel.views !== null && (
+                                    <span className="font-semibold tabular-nums text-fg">
+                                      {formatCompact(r.topReel.views)}
+                                    </span>
+                                  )}
                                   <ExternalLink className="h-2.5 w-2.5 opacity-70" />
                                 </a>
                               ) : (
@@ -1908,6 +1740,12 @@ export default function ComparePagesPage() {
                                   No reel in period
                                 </span>
                               )}
+                              <div className="flex items-center gap-1.5 text-[10.5px] text-fg-muted tabular-nums">
+                                <DailyStatusChip status={r.today.status} compact />
+                                <span>
+                                  {r.today.stories}s · {r.today.reels}r
+                                </span>
+                              </div>
                             </div>
                           </td>
                         </tr>
@@ -1917,9 +1755,8 @@ export default function ComparePagesPage() {
 
                   <tfoot>
                     <tr className="border-t border-border-strong bg-surface-2 font-semibold text-fg">
-                      <td className="px-4 py-3 text-center text-fg-subtle">—</td>
-                      <td className="px-3 py-3 text-[10.5px] uppercase tracking-wider text-fg-subtle">
-                        Avg
+                      <td className="px-4 py-3 text-[10.5px] uppercase tracking-wider text-fg-subtle">
+                        Total
                       </td>
                       <td className="px-3 py-3">
                         Fleet Benchmark ({data.fleetBenchmarks.totalPages}{" "}
@@ -1927,23 +1764,31 @@ export default function ComparePagesPage() {
                         {data.fleetBenchmarks.totalHandlers}{" "}
                         {data.fleetBenchmarks.totalHandlers === 1 ? "person" : "people"})
                       </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-primary-light">
+                      <td className="px-3.5 py-3 text-right tabular-nums text-primary-light">
                         {data.fleetBenchmarks.avgCompositeScore}/100
                       </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
+                      <td className="px-3.5 py-3 text-right tabular-nums">
                         {formatPct(data.fleetBenchmarks.avgCompliancePct)} ·{" "}
                         <span className="text-fg-muted">
                           {data.fleetBenchmarks.avgMissedDays} missed avg
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
+                      <td className="px-3.5 py-3 text-right tabular-nums">
                         {formatNumber(data.fleetBenchmarks.totalStories)} total
                       </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
+                      <td className="px-3.5 py-3 text-right tabular-nums">
                         {formatNumber(data.fleetBenchmarks.totalReels)} total
                       </td>
-                      <td className="px-5 py-3 text-right tabular-nums">
+                      <td className="px-3.5 py-3 text-right tabular-nums">
                         {formatCompact(data.fleetBenchmarks.totalViews)}
+                        {fleetTotals.totalReach !== null && (
+                          <span className="ml-1 text-[10.5px] font-normal text-fg-muted">
+                            · {formatCompact(fleetTotals.totalReach)} reach
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right text-[11px] font-normal text-fg-muted">
+                        {data.rangeLabel}
                       </td>
                     </tr>
                   </tfoot>

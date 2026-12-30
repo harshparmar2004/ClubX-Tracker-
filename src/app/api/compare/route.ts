@@ -586,6 +586,16 @@ export async function GET(request: Request) {
           : null;
 
       // Daily comparison series across chartDateKeys (full month or 7-day momentum in Daily mode!)
+      // Compute live views per upload day from latest media snapshots so trend charts always reflect live views
+      const viewsByUploadDate = new Map<string, number>();
+      for (const m of pageAllMedia) {
+        if (!m.posted_at) continue;
+        const snap = latestSnapMap.get(m.id);
+        if (snap?.views === null || snap?.views === undefined) continue;
+        const dk = toDateKeyInTimezone(m.posted_at, config.timezone);
+        viewsByUploadDate.set(dk, (viewsByUploadDate.get(dk) ?? 0) + snap.views);
+      }
+
       const recMap = new Map(allSpanRecords.map((r) => [r.date, r]));
       const dailySeries = chartDateKeys.map((dk) => {
         const rec = recMap.get(dk);
@@ -598,6 +608,8 @@ export async function GET(request: Request) {
                 rec.reel_min
               )
             : null;
+        const snapViews = viewsByUploadDate.get(dk) ?? 0;
+        const recViews = rec?.reel_views_that_day ?? 0;
         return {
           date: dk,
           label: dk.slice(5),
@@ -606,7 +618,7 @@ export async function GET(request: Request) {
           posts: rec?.posts_count ?? 0,
           workPct: wPct ?? 0,
           status: rec?.status ?? null,
-          views: rec?.reel_views_that_day ?? 0,
+          views: Math.max(recViews, snapViews),
         };
       });
 
