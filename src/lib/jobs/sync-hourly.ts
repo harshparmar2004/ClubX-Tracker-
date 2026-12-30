@@ -71,7 +71,12 @@ export interface PageSyncResult {
  */
 export async function syncSinglePage(
   pageId: string,
-  options?: { jobName?: string; forceAllSnapshots?: boolean; mode?: SyncMode }
+  options?: {
+    jobName?: string;
+    forceAllSnapshots?: boolean;
+    fullHistory?: boolean;
+    mode?: SyncMode;
+  }
 ): Promise<PageSyncResult> {
   const startedAt = new Date().toISOString();
   const mode: SyncMode = options?.mode ?? "full";
@@ -153,20 +158,19 @@ export async function syncSinglePage(
       }
     }
 
-    // 1 & 2. Fetch live stories + recent media in parallel to cut per-page latency in half
-    const lookbackDays = options?.forceAllSnapshots
-      ? 90
-      : isDailyLive
-        ? 14
-        : 45;
-    const mediaMaxPages = options?.forceAllSnapshots
-      ? 10
+    // 1 & 2. Fetch live stories + media in parallel to cut per-page latency in half
+    //    When fullHistory or forceAllSnapshots is set (e.g. initial account onboarding),
+    //    pull complete media history all the way back to the page's very first post (sinceIso: undefined).
+    const isFullHistory = Boolean(options?.fullHistory || options?.forceAllSnapshots);
+    const lookbackDays = isDailyLive ? 14 : 45;
+    const mediaMaxPages = isFullHistory
+      ? 30
       : isDailyLive
         ? 2
         : 5;
-    const sinceIso = new Date(
-      Date.now() - lookbackDays * 86_400_000
-    ).toISOString();
+    const sinceIso = isFullHistory
+      ? undefined
+      : new Date(Date.now() - lookbackDays * 86_400_000).toISOString();
 
     const [liveStories, recentMedia] = await Promise.all([
       fetchLiveStories(accessToken, 5, page.ig_user_id ?? undefined),
@@ -334,9 +338,9 @@ export async function syncSinglePage(
       error: insightsPermissionWarning,
     });
 
-    // 4. Materialize daily_records for all closed days (since page onboarding + recent media dates up to 30d back)
-    //    so Weekly Tracking, Daily Tracker, History Calendar, Overview, and Company Board stay 100% accurate
-    //    for both active days (complete/partial) and zero-post missed days (red, 0%).
+    // 4. Materialize daily_records for all closed days starting from the page's very first post date
+    //    (or onboarding date if no posts yet) through yesterday — so Weekly Tracking, Daily Tracker,
+    //    History Calendar, Monthly Summary, Overview, and Company Board track every page from Day 1!
     try {
       const now = new Date();
       const todayKey = toDateKeyInTimezone(now, config.timezone);
@@ -344,20 +348,39 @@ export async function syncSinglePage(
       const createdDateKey = page.created_at
         ? toDateKeyInTimezone(page.created_at, config.timezone)
         : todayKey;
-      const effectiveCreatedKey =
-        createdDateKey < minLookbackKey ? minLookbackKey : createdDateKey;
+
+      // Determine the page's true Day 1: earliest posted_at across all synced media
+      let firstPostDateKey: string | null = null;
+      for (const r of allPageReels) {
+        const dk = toDateKeyInTimezone(new Date(r.posted_at), config.timezone);
+        if (!firstPostDateKey || dk < firstPostDateKey) {
+          firstPostDateKey = dk;
+        }
+      }
+      const trackingStartDateKey =
+        firstPostDateKey && firstPostDateKey < createdDateKey
+          ? firstPostDateKey
+          : createdDateKey;
+
+      // On fullHistory / initial onboarding, materialize every day since Day 1;
+      // on routine syncs, keep the fast 30-day rolling window bounded by trackingStartDateKey.
+      const windowStartKey = isFullHistory
+        ? trackingStartDateKey
+        : trackingStartDateKey > minLookbackKey
+          ? trackingStartDateKey
+          : minLookbackKey;
 
       const existingRecs = await listDailyRecords(SYSTEM_CTX, {
         pageId: page.id,
-        startDate: minLookbackKey,
+        startDate: windowStartKey,
         endDate: todayKey,
       });
       const existingByDate = new Map(existingRecs.map((r) => [r.date, r]));
 
       const candidateDateSet = new Set<string>();
-      // Every calendar day since page onboarding up to today (if closed past grace window)
-      if (effectiveCreatedKey <= todayKey) {
-        for (const dk of listDateKeysBetween(effectiveCreatedKey, todayKey)) {
+      // Every calendar day from Day 1 (or windowStartKey) through today (if closed past grace window)
+      if (windowStartKey <= todayKey) {
+        for (const dk of listDateKeysBetween(windowStartKey, todayKey)) {
           if (
             isDayPastGraceWindow(
               dk,
@@ -370,24 +393,6 @@ export async function syncSinglePage(
           ) {
             candidateDateSet.add(dk);
           }
-        }
-      }
-      // Also include any pre-onboarding recent dates (within 30d) where real reels were posted
-      for (const r of allPageReels) {
-        const dk = toDateKeyInTimezone(new Date(r.posted_at), config.timezone);
-        if (
-          dk >= minLookbackKey &&
-          dk < todayKey &&
-          isDayPastGraceWindow(
-            dk,
-            config.timezone,
-            config.day_grace_hours,
-            now,
-            config.daily_cutoff_hour,
-            config.manager_review_time
-          )
-        ) {
-          candidateDateSet.add(dk);
         }
       }
 
@@ -424,12 +429,12 @@ export async function syncSinglePage(
               (computed.postMin <= 0 || computed.postsCount >= computed.postMin)
               ? ("complete" as const)
               : ("partial" as const)
-            : dk >= createdDateKey
+            : dk >= trackingStartDateKey
               ? ("missed" as const)
               : ("incomplete" as const);
 
           if (!existing) {
-            if (!hasActivity && dk < createdDateKey) continue;
+            if (!hasActivity && dk < trackingStartDateKey) continue;
             await saveDailyRecord(SYSTEM_CTX, {
               page_id: page.id,
               date: dk,
@@ -447,6 +452,9 @@ export async function syncSinglePage(
             // Upgrade stale locked rows if real activity was missed or marked `incomplete`
             const needsUpgrade =
               (hasActivity && existing.status === "incomplete") ||
+              (!hasActivity &&
+                dk >= trackingStartDateKey &&
+                existing.status === "incomplete") ||
               computed.storiesCount > existing.stories_count ||
               computed.reelsCount > existing.reels_count;
             if (needsUpgrade) {

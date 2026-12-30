@@ -161,6 +161,23 @@ export function resolveEffectiveDailyRecords(params: {
     }
   }
 
+  // Track each page's true Day 1: earliest posted_at across ALL its synced media & stories
+  const firstActivityDateByPage = new Map<string, string>();
+  const registerFirstDate = (pageId: string, postedAt: string) => {
+    const dk = toDateKeyInTimezone(postedAt, timeZone);
+    const prev = firstActivityDateByPage.get(pageId);
+    if (!prev || dk < prev) {
+      firstActivityDateByPage.set(pageId, dk);
+    }
+  };
+  for (const m of media) {
+    if (!isTrackableFeedMedia(m)) continue;
+    registerFirstDate(m.page_id, m.posted_at);
+  }
+  for (const st of stories) {
+    registerFirstDate(st.page_id, st.posted_at);
+  }
+
   const records: ResolvedDailyRecord[] = [];
   const byPageDate = new Map<string, ResolvedDailyRecord>();
 
@@ -168,6 +185,12 @@ export function resolveEffectiveDailyRecords(params: {
     const createdDateKey = page.created_at
       ? toDateKeyInTimezone(page.created_at, timeZone)
       : todayKey;
+    const firstActivityKey = firstActivityDateByPage.get(page.id);
+    // Start tracking from the earliest of the page's very first Instagram post or onboarding date
+    const trackingStartDateKey =
+      firstActivityKey && firstActivityKey < createdDateKey
+        ? firstActivityKey
+        : createdDateKey;
     const effectiveStoryMin = page.story_min ?? defaultStoryMin;
     const effectiveReelMin = page.reel_min ?? defaultReelMin;
     const effectivePostMin = page.post_min ?? defaultPostMin;
@@ -253,14 +276,14 @@ export function resolveEffectiveDailyRecords(params: {
           // (e.g. an explicitly logged `incomplete` day due to a real token/API outage stays non-penalizing)
           resolvedStatus = existing.status;
         } else if (
-          dk >= createdDateKey &&
+          dk >= trackingStartDateKey &&
           page.is_connected &&
           page.status === "active"
         ) {
-          // Active connected page posted 0 stories, 0 reels, 0 posts on a closed day after onboarding -> Missed (red, 0%)
+          // Active connected page posted 0 stories, 0 reels, 0 posts on a closed day from Day 1 onward -> Missed (red, 0%)
           resolvedStatus = "missed";
         } else {
-          // Before onboarding (or paused/disconnected with 0 activity) -> untracked (skip record)
+          // Before the page's first post & onboarding (or paused/disconnected with 0 activity) -> untracked (skip record)
           resolvedStatus = null;
         }
       }

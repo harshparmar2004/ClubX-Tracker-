@@ -180,6 +180,7 @@ export async function POST(request: Request) {
         initialSync = await syncSinglePage(saved.id, {
           jobName: "initial-sync",
           forceAllSnapshots: true,
+          fullHistory: true,
         });
       } catch {
         // Non-fatal: page is still saved & encrypted; hourly sync / Sync Now can retry
