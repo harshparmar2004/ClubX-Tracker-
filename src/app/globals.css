@@ -566,6 +566,13 @@ select option {
 .glow-edge-t:not(.absolute):not(.fixed):not(.sticky) {
   position: relative;
 }
+tr.glow-edge-t::before,
+thead.glow-edge-t::before,
+tbody.glow-edge-t::before,
+tfoot.glow-edge-t::before {
+  content: none;
+  display: none;
+}
 .glow-edge-t::before {
   content: "";
   position: absolute;

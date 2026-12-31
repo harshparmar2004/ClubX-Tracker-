@@ -999,7 +999,7 @@ export default function MonthlyViewsPage() {
                       {group.title && (
                         <tr
                           onClick={() => toggleGroupCollapse(group.id)}
-                          className={`glow-edge-t cursor-pointer border-y border-border border-l-[3px] bg-surface-2 transition-colors duration-150 hover:bg-surface-3 ${tierBorder}`}
+                          className={`cursor-pointer border-y border-border border-l-[3px] bg-surface-2 transition-colors duration-150 hover:bg-surface-3 ${tierBorder}`}
                         >
                           {/* Col 1: Group label & count */}
                           <td className="border-r border-border px-3 py-2">
@@ -1237,7 +1237,7 @@ export default function MonthlyViewsPage() {
               </tbody>
 
               {/* Fleet Totals Footer Row */}
-              <tfoot className="glow-edge-t border-t-2 border-border-strong bg-surface-2 font-semibold text-fg">
+              <tfoot className="border-t-2 border-border-strong bg-surface-2 font-semibold text-fg">
                 <tr>
                   <td className="border-r border-border px-3.5 py-2.5">
                     Total ({scopedTotals.count}{" "}

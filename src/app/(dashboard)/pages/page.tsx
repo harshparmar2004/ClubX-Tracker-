@@ -1462,7 +1462,7 @@ export default function WeeklyTrackingPage() {
               </tbody>
 
               {/* Aligned Daily Fleet Totals Footer */}
-              <tfoot className="glow-edge-t border-t-2 border-border-strong bg-surface-2 font-bold text-fg">
+              <tfoot className="border-t-2 border-border-strong bg-surface-2 font-bold text-fg">
                 <tr>
                   <td className="border-r border-border px-3.5 py-2.5 text-xs">
                     Fleet Daily Rate ({filtered.length})

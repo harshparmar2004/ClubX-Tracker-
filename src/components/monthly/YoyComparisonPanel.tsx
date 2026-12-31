@@ -703,7 +703,7 @@ export function YoyComparisonPanel({
                   </tr>
                 ))}
               </tbody>
-              <tfoot className="glow-edge-t border-t border-border-strong bg-surface-2 font-semibold text-fg">
+              <tfoot className="border-t border-border-strong bg-surface-2 font-semibold text-fg">
                 <tr>
                   <td className="px-4 py-2.5">Full Year Total</td>
                   <td className="px-3 py-2.5 text-right tabular-nums text-fg-muted">
