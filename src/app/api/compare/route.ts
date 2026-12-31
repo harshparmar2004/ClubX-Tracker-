@@ -472,10 +472,12 @@ export async function GET(request: Request) {
         : viewsMetrics.cycleViewsGained ??
           lockedMonth?.month_end_views_gained ??
           null;
+      const totalItemsCount = reelsCount + postsCount;
       const avgViewsPerReel =
-        totalViews !== null && reelsCount > 0
-          ? Math.round(totalViews / reelsCount)
-          : viewsMetrics.avgViewsPerReel;
+        viewsMetrics.avgViewsPerReelOnly ??
+        (totalViews !== null && totalItemsCount > 0
+          ? Math.round(totalViews / totalItemsCount)
+          : viewsMetrics.avgViewsPerReel);
 
       const daysComplete = useLocked
         ? lockedMonth!.days_complete

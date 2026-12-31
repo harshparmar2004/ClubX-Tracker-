@@ -60,6 +60,10 @@ export interface PageCycleMetrics extends ComplianceSummary {
   cycleReelViews: number | null;
   /** Breakdown: views specifically on Reels published in cycle */
   cycleReelOnlyViews: number | null;
+  /** Breakdown: views specifically on Carousels published in cycle */
+  cycleCarouselViews: number | null;
+  /** Breakdown: views specifically on Single Photo/Feed Posts published in cycle */
+  cycleSinglePostViews: number | null;
   /** Breakdown: views specifically on Carousels & Photo Posts published in cycle */
   cycleFeedPostViews: number | null;
   /** Snapshot delta gained during cycle (retained for compatibility/analytics) */
@@ -72,8 +76,14 @@ export interface PageCycleMetrics extends ComplianceSummary {
   postsPublishedInCycle: number;
   /** Combined Carousels + Photo Posts published in this month/cycle */
   feedPostsPublishedInCycle: number;
-  /** Average latest views per item with view data in this month/cycle */
+  /** Average latest views per item (Reels + Carousels + Posts) with view data in this month/cycle */
   avgViewsPerReel: number | null;
+  /** Exact Reel-only average views (cycleReelOnlyViews / reelsWithViewData) */
+  avgViewsPerReelOnly: number | null;
+  /** Exact Carousel-only average views */
+  avgViewsPerCarousel: number | null;
+  /** Exact Single Post-only average views */
+  avgViewsPerSinglePost: number | null;
   reelsWithViewData: number;
   reelsWithoutViewData: number;
   monthlyViewsTarget: number | null;
@@ -111,6 +121,8 @@ export function computeMonthlyReelViews(params: {
 }): {
   cycleReelViews: number | null;
   cycleReelOnlyViews: number | null;
+  cycleCarouselViews: number | null;
+  cycleSinglePostViews: number | null;
   cycleFeedPostViews: number | null;
   cycleViewsGained: number | null;
   reelsPublishedInCycle: number;
@@ -118,6 +130,9 @@ export function computeMonthlyReelViews(params: {
   postsPublishedInCycle: number;
   feedPostsPublishedInCycle: number;
   avgViewsPerReel: number | null;
+  avgViewsPerReelOnly: number | null;
+  avgViewsPerCarousel: number | null;
+  avgViewsPerSinglePost: number | null;
   reelsWithViewData: number;
   reelsWithoutViewData: number;
   perReelDelta: Map<string, number | null>;
@@ -143,6 +158,13 @@ export function computeMonthlyReelViews(params: {
   let hasAnyHeadlineData = false;
   let reelOnlyViewsSum = 0;
   let hasReelOnlyViews = false;
+  let reelOnlyWithViewsCount = 0;
+  let carouselViewsSum = 0;
+  let hasCarouselViews = false;
+  let carouselWithViewsCount = 0;
+  let singlePostViewsSum = 0;
+  let hasSinglePostViews = false;
+  let singlePostWithViewsCount = 0;
   let feedPostViewsSum = 0;
   let hasFeedPostViews = false;
 
@@ -167,7 +189,7 @@ export function computeMonthlyReelViews(params: {
 
     // Monthly views algorithm:
     // Every Reel, Carousel, and Post published during this month/cycle [startUtc, endUtc)
-    // contributes its latest live view count while preserving exact per-format breakdown.
+    // contributes its latest live view count while preserving exact 3-way per-format breakdown.
     // Empty/missing API metrics remain NULL (never coerced to 0).
     if (postedInCycle) {
       if (kind === "reel") reelsPublishedInCycle++;
@@ -185,7 +207,17 @@ export function computeMonthlyReelViews(params: {
         if (kind === "reel") {
           reelOnlyViewsSum += latestAny.views;
           hasReelOnlyViews = true;
+          reelOnlyWithViewsCount++;
+        } else if (kind === "carousel") {
+          carouselViewsSum += latestAny.views;
+          hasCarouselViews = true;
+          carouselWithViewsCount++;
+          feedPostViewsSum += latestAny.views;
+          hasFeedPostViews = true;
         } else {
+          singlePostViewsSum += latestAny.views;
+          hasSinglePostViews = true;
+          singlePostWithViewsCount++;
           feedPostViewsSum += latestAny.views;
           hasFeedPostViews = true;
         }
@@ -244,10 +276,24 @@ export function computeMonthlyReelViews(params: {
     cycleReelViews !== null && reelsWithViewData > 0
       ? Math.round(cycleReelViews / reelsWithViewData)
       : null;
+  const avgViewsPerReelOnly =
+    hasReelOnlyViews && reelOnlyWithViewsCount > 0
+      ? Math.round(reelOnlyViewsSum / reelOnlyWithViewsCount)
+      : null;
+  const avgViewsPerCarousel =
+    hasCarouselViews && carouselWithViewsCount > 0
+      ? Math.round(carouselViewsSum / carouselWithViewsCount)
+      : null;
+  const avgViewsPerSinglePost =
+    hasSinglePostViews && singlePostWithViewsCount > 0
+      ? Math.round(singlePostViewsSum / singlePostWithViewsCount)
+      : null;
 
   return {
     cycleReelViews,
     cycleReelOnlyViews: hasReelOnlyViews ? reelOnlyViewsSum : null,
+    cycleCarouselViews: hasCarouselViews ? carouselViewsSum : null,
+    cycleSinglePostViews: hasSinglePostViews ? singlePostViewsSum : null,
     cycleFeedPostViews: hasFeedPostViews ? feedPostViewsSum : null,
     cycleViewsGained: hasAnyDeltaData ? deltaSum : null,
     reelsPublishedInCycle,
@@ -255,6 +301,9 @@ export function computeMonthlyReelViews(params: {
     postsPublishedInCycle,
     feedPostsPublishedInCycle: carouselsPublishedInCycle + postsPublishedInCycle,
     avgViewsPerReel,
+    avgViewsPerReelOnly,
+    avgViewsPerCarousel,
+    avgViewsPerSinglePost,
     reelsWithViewData,
     reelsWithoutViewData,
     perReelDelta,
@@ -334,6 +383,8 @@ export function computePageCycleMetrics(params: {
     totalReels: Math.max(compliance.totalReels, viewsData.reelsPublishedInCycle),
     cycleReelViews: viewsData.cycleReelViews,
     cycleReelOnlyViews: viewsData.cycleReelOnlyViews,
+    cycleCarouselViews: viewsData.cycleCarouselViews,
+    cycleSinglePostViews: viewsData.cycleSinglePostViews,
     cycleFeedPostViews: viewsData.cycleFeedPostViews,
     cycleViewsGained: viewsData.cycleViewsGained,
     reelsPublishedInCycle: viewsData.reelsPublishedInCycle,
@@ -341,6 +392,9 @@ export function computePageCycleMetrics(params: {
     postsPublishedInCycle: viewsData.postsPublishedInCycle,
     feedPostsPublishedInCycle: viewsData.feedPostsPublishedInCycle,
     avgViewsPerReel: viewsData.avgViewsPerReel,
+    avgViewsPerReelOnly: viewsData.avgViewsPerReelOnly,
+    avgViewsPerCarousel: viewsData.avgViewsPerCarousel,
+    avgViewsPerSinglePost: viewsData.avgViewsPerSinglePost,
     reelsWithViewData: viewsData.reelsWithViewData,
     reelsWithoutViewData: viewsData.reelsWithoutViewData,
     monthlyViewsTarget: page.monthly_views_target,

@@ -4,6 +4,7 @@ import {
   ArrowDownRight,
   ArrowUpDown,
   ArrowUpRight,
+  BarChart3,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -11,8 +12,7 @@ import {
   Download,
   FileBarChart2,
   Film,
-  Images,
-  Layers,
+  Filter,
   Lock,
   Radio,
   Search,
@@ -21,11 +21,12 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -41,7 +42,6 @@ import {
   getCachedJson,
 } from "@/lib/cache/client-cache";
 import { formatCompact, formatNumber, formatPct } from "@/lib/format";
-import { formatPostsCarouselsSummary } from "@/lib/metrics/media";
 
 type PageClassification = "top" | "strong" | "growing" | "watchlist";
 
@@ -57,13 +57,19 @@ interface MonthlyRow {
   carouselsUploaded?: number;
   singlePostsUploaded?: number;
   feedPostsUploaded?: number;
+  totalPublished?: number;
   totalViews: number | null;
   reelOnlyViews?: number | null;
+  carouselViews?: number | null;
+  singlePostViews?: number | null;
   feedPostViews?: number | null;
   lockedMonthEndViews?: number | null;
   lateViewsSinceClose?: number | null;
   viewsGained: number | null;
+  avgViewsPerItem?: number | null;
   avgViewsPerReel: number | null;
+  avgViewsPerCarousel?: number | null;
+  avgViewsPerSinglePost?: number | null;
   followersStart: number | null;
   followersEnd: number | null;
   followersGained: number | null;
@@ -71,10 +77,15 @@ interface MonthlyRow {
   storiesShared: number;
   avgStoriesPerDay: number | null;
   daysComplete: number;
+  daysPartial?: number;
   countableDays: number;
   daysMissed: number;
   daysIncomplete: number;
   completionPct: number | null;
+  workRatePct?: number | null;
+  reelsSlaPct?: number | null;
+  workDone?: number;
+  workTarget?: number;
   monthlyViewsTarget: number | null;
   targetProgressPct: number | null;
   prevMonthViews: number | null;
@@ -102,13 +113,26 @@ interface MonthlyViewsResponse {
   summary: {
     totalPages: number;
     reelsUploaded: number;
+    carouselsUploaded?: number;
+    singlePostsUploaded?: number;
+    feedPostsUploaded?: number;
+    totalPublished?: number;
     totalViews: number | null;
+    reelOnlyViews?: number | null;
+    carouselViews?: number | null;
+    singlePostViews?: number | null;
+    feedPostViews?: number | null;
     viewsGained: number | null;
+    avgViewsPerItem?: number | null;
     avgViewsPerReel: number | null;
+    avgViewsPerCarousel?: number | null;
+    avgViewsPerSinglePost?: number | null;
+    totalFollowersCurrent?: number | null;
     followersGained: number | null;
     followerGrowthPct: number | null;
     storiesShared: number;
     fleetCompletionPct: number | null;
+    fleetWorkRatePct?: number | null;
     tierCounts: Record<PageClassification, number>;
   };
   rows: MonthlyRow[];
@@ -116,14 +140,16 @@ interface MonthlyViewsResponse {
 
 type SortKey =
   | "cityName"
-  | "reelsUploaded"
+  | "totalPublished"
+  | "reelOnlyViews"
+  | "feedPostViews"
   | "totalViews"
-  | "avgViewsPerReel"
-  | "followersGained"
-  | "storiesShared"
-  | "completionPct";
+  | "avgViewsPerItem"
+  | "followersEnd"
+  | "workRatePct";
 
 type GroupMode = "flat" | "tier" | "owner";
+type RightChartMode = "format" | "followers";
 
 const MONTHS = [
   "January",
@@ -142,34 +168,30 @@ const MONTHS = [
 
 const TIER_META: Record<
   PageClassification,
-  { label: string; short: string; badge: string; bar: string; border: string }
+  { label: string; short: string; badge: string; border: string }
 > = {
   top: {
     label: "Top Performers",
     short: "Top",
     badge: "bg-success-soft text-success border-success-border glow-chip-success",
-    bar: "bg-success",
     border: "border-l-success",
   },
   strong: {
     label: "Strong & Steady",
     short: "Strong",
-    badge: "bg-primary-soft text-primary-light border-primary-border glow-border glow-1",
-    bar: "bg-primary",
+    badge: "bg-primary-soft text-primary-light border-primary-border",
     border: "border-l-primary",
   },
   growing: {
     label: "Growing",
     short: "Growing",
     badge: "bg-warning-soft text-warning border-warning-border glow-chip-warning",
-    bar: "bg-warning",
     border: "border-l-warning",
   },
   watchlist: {
     label: "Watchlist",
     short: "Watchlist",
     badge: "bg-danger-soft text-danger border-danger-border glow-chip-danger",
-    bar: "bg-danger",
     border: "border-l-danger",
   },
 };
@@ -180,6 +202,11 @@ const TIER_ORDER: PageClassification[] = [
   "growing",
   "watchlist",
 ];
+
+function formatSigned(val: number): string {
+  if (val > 0) return `+${formatNumber(val)}`;
+  return formatNumber(val);
+}
 
 export default function MonthlyViewsPage() {
   const now = new Date();
@@ -195,10 +222,23 @@ export default function MonthlyViewsPage() {
   const [tierFilter, setTierFilter] = useState<PageClassification | "all">("all");
   const [ownerFilter, setOwnerFilter] = useState("");
   const [search, setSearch] = useState("");
-  const [groupMode, setGroupMode] = useState<GroupMode>("tier");
+  const [groupMode, setGroupMode] = useState<GroupMode>("flat");
+  const [rightChartMode, setRightChartMode] = useState<RightChartMode>("format");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterRef = useRef<HTMLDivElement | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [sortKey, setSortKey] = useState<SortKey>("totalViews");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (filterRef.current && !filterRef.current.contains(e.target as Node)) {
+        setFilterOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, []);
 
   const toggleGroupCollapse = (groupId: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
@@ -255,13 +295,26 @@ export default function MonthlyViewsPage() {
       );
     });
 
+    const getVal = (r: MonthlyRow, k: SortKey): number | null => {
+      if (k === "totalPublished") {
+        return r.totalPublished ?? r.reelsUploaded + (r.feedPostsUploaded ?? 0);
+      }
+      if (k === "reelOnlyViews") return r.reelOnlyViews ?? null;
+      if (k === "feedPostViews") return r.feedPostViews ?? null;
+      if (k === "avgViewsPerItem") return r.avgViewsPerItem ?? r.avgViewsPerReel;
+      if (k === "followersEnd") return r.followersEnd ?? null;
+      if (k === "workRatePct") return r.workRatePct ?? r.completionPct;
+      if (k === "totalViews") return r.totalViews;
+      return null;
+    };
+
     const mul = sortDir === "desc" ? -1 : 1;
     return [...list].sort((a, b) => {
       if (sortKey === "cityName") {
         return a.cityName.localeCompare(b.cityName) * mul;
       }
-      const va = a[sortKey];
-      const vb = b[sortKey];
+      const va = getVal(a, sortKey);
+      const vb = getVal(b, sortKey);
       if (va === null && vb === null) return 0;
       if (va === null) return 1;
       if (vb === null) return -1;
@@ -269,59 +322,120 @@ export default function MonthlyViewsPage() {
     });
   }, [data, tierFilter, ownerFilter, search, sortKey, sortDir]);
 
-  // Scoped totals across currently visible rows
+  // Scoped all-format totals across currently visible rows
   const scopedTotals = useMemo(() => {
     let reelsUploaded = 0;
+    let carouselsUploaded = 0;
+    let singlePostsUploaded = 0;
+    let feedPostsUploaded = 0;
     let totalViews = 0;
     let hasViews = false;
-    let viewsGained = 0;
-    let hasGained = false;
+    let reelOnlyViews = 0;
+    let hasReelViews = false;
+    let carouselViews = 0;
+    let hasCarouselViews = false;
+    let singlePostViews = 0;
+    let hasSinglePostViews = false;
+    let feedPostViews = 0;
+    let hasFeedPostViews = false;
+    let followersEnd = 0;
+    let hasFollowersEnd = false;
     let followersGained = 0;
-    let hasFollowers = false;
+    let hasFollowersGain = false;
     let followersStart = 0;
     let storiesShared = 0;
+    let workDone = 0;
+    let workTarget = 0;
     let completeDays = 0;
     let countableDays = 0;
 
     for (const r of filteredRows) {
       reelsUploaded += r.reelsUploaded;
+      carouselsUploaded += r.carouselsUploaded ?? 0;
+      singlePostsUploaded += r.singlePostsUploaded ?? 0;
+      feedPostsUploaded +=
+        r.feedPostsUploaded ??
+        (r.carouselsUploaded ?? 0) + (r.singlePostsUploaded ?? 0);
       storiesShared += r.storiesShared;
       completeDays += r.daysComplete;
       countableDays += r.countableDays;
+      workDone += r.workDone ?? 0;
+      workTarget += r.workTarget ?? 0;
+
       if (r.totalViews !== null) {
         totalViews += r.totalViews;
         hasViews = true;
       }
-      if (r.viewsGained !== null) {
-        viewsGained += r.viewsGained;
-        hasGained = true;
+      if (r.reelOnlyViews !== null && r.reelOnlyViews !== undefined) {
+        reelOnlyViews += r.reelOnlyViews;
+        hasReelViews = true;
+      }
+      if (r.carouselViews !== null && r.carouselViews !== undefined) {
+        carouselViews += r.carouselViews;
+        hasCarouselViews = true;
+      }
+      if (r.singlePostViews !== null && r.singlePostViews !== undefined) {
+        singlePostViews += r.singlePostViews;
+        hasSinglePostViews = true;
+      }
+      if (r.feedPostViews !== null && r.feedPostViews !== undefined) {
+        feedPostViews += r.feedPostViews;
+        hasFeedPostViews = true;
+      }
+      if (r.followersEnd !== null) {
+        followersEnd += r.followersEnd;
+        hasFollowersEnd = true;
       }
       if (r.followersGained !== null) {
         followersGained += r.followersGained;
-        hasFollowers = true;
+        hasFollowersGain = true;
         followersStart += r.followersStart ?? 0;
       }
     }
 
+    const totalPublished = reelsUploaded + feedPostsUploaded;
+
     return {
       count: filteredRows.length,
       reelsUploaded,
+      carouselsUploaded,
+      singlePostsUploaded,
+      feedPostsUploaded,
+      totalPublished,
       totalViews: hasViews ? totalViews : null,
-      viewsGained: hasGained ? viewsGained : null,
-      avgViewsPerReel:
-        hasViews && reelsUploaded > 0
-          ? Math.round(totalViews / reelsUploaded)
+      reelOnlyViews: hasReelViews ? reelOnlyViews : null,
+      carouselViews: hasCarouselViews ? carouselViews : null,
+      singlePostViews: hasSinglePostViews ? singlePostViews : null,
+      feedPostViews: hasFeedPostViews ? feedPostViews : null,
+      avgViewsPerItem:
+        hasViews && totalPublished > 0
+          ? Math.round(totalViews / totalPublished)
           : null,
-      followersGained: hasFollowers ? followersGained : null,
+      avgViewsPerReel:
+        hasReelViews && reelsUploaded > 0
+          ? Math.round(reelOnlyViews / reelsUploaded)
+          : null,
+      avgViewsPerCarousel:
+        hasCarouselViews && carouselsUploaded > 0
+          ? Math.round(carouselViews / carouselsUploaded)
+          : null,
+      avgViewsPerSinglePost:
+        hasSinglePostViews && singlePostsUploaded > 0
+          ? Math.round(singlePostViews / singlePostsUploaded)
+          : null,
+      followersEnd: hasFollowersEnd ? followersEnd : null,
+      followersGained: hasFollowersGain ? followersGained : null,
       followerGrowthPct:
-        hasFollowers && followersStart > 0
+        hasFollowersGain && followersStart > 0
           ? Math.round((followersGained / followersStart) * 1000) / 10
           : null,
       storiesShared,
-      completionPct:
-        countableDays > 0
-          ? Math.round((completeDays / countableDays) * 1000) / 10
-          : null,
+      workRatePct:
+        workTarget > 0
+          ? Math.round((workDone / workTarget) * 1000) / 10
+          : countableDays > 0
+            ? Math.round((completeDays / countableDays) * 1000) / 10
+            : null,
     };
   }, [filteredRows]);
 
@@ -355,17 +469,22 @@ export default function MonthlyViewsPage() {
       "Month",
       "City Page",
       "Handle",
-      "Owner",
-      "Classification",
-      "Reels Uploaded",
-      "Total Views (Cycle Reels)",
-      "Views Gained (Snapshots)",
+      "Handler",
+      "Tier",
+      "Reels",
+      "Carousels",
+      "Photo Posts",
+      "Total Published",
+      "Reels Views",
+      "Carousel Views",
+      "Photo Post Views",
+      "Total Views (All Formats)",
+      "Avg Views / Item",
       "Avg Views / Reel",
+      "Total Followers",
       "Followers Gained",
-      "Follower Growth %",
-      "Current Followers",
       "Stories Shared",
-      "Monthly Compliance %",
+      "Monthly Execution %",
     ];
     const csvRows = filteredRows.map((r) => [
       data.cycle.label,
@@ -374,14 +493,31 @@ export default function MonthlyViewsPage() {
       r.ownerLabel,
       TIER_META[r.classification].label,
       String(r.reelsUploaded),
+      String(r.carouselsUploaded ?? 0),
+      String(r.singlePostsUploaded ?? 0),
+      String(r.totalPublished ?? r.reelsUploaded + (r.feedPostsUploaded ?? 0)),
+      r.reelOnlyViews !== null && r.reelOnlyViews !== undefined
+        ? String(r.reelOnlyViews)
+        : "",
+      r.carouselViews !== null && r.carouselViews !== undefined
+        ? String(r.carouselViews)
+        : "",
+      r.singlePostViews !== null && r.singlePostViews !== undefined
+        ? String(r.singlePostViews)
+        : "",
       r.totalViews !== null ? String(r.totalViews) : "",
-      r.viewsGained !== null ? String(r.viewsGained) : "",
+      r.avgViewsPerItem !== null && r.avgViewsPerItem !== undefined
+        ? String(r.avgViewsPerItem)
+        : "",
       r.avgViewsPerReel !== null ? String(r.avgViewsPerReel) : "",
-      r.followersGained !== null ? String(r.followersGained) : "",
-      r.followerGrowthPct !== null ? `${r.followerGrowthPct}%` : "",
       r.followersEnd !== null ? String(r.followersEnd) : "",
+      r.followersGained !== null ? String(r.followersGained) : "",
       String(r.storiesShared),
-      r.completionPct !== null ? `${r.completionPct}%` : "",
+      r.workRatePct !== null && r.workRatePct !== undefined
+        ? `${r.workRatePct}%`
+        : r.completionPct !== null
+          ? `${r.completionPct}%`
+          : "",
     ]);
 
     const csv = [headers, ...csvRows]
@@ -394,7 +530,7 @@ export default function MonthlyViewsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `clubx-tracker-monthly-views-${year}-${String(month).padStart(2, "0")}.csv`;
+    a.download = `clubx-tracker-all-format-views-${year}-${String(month).padStart(2, "0")}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -402,40 +538,68 @@ export default function MonthlyViewsPage() {
   if (loading && !data) return <PageSkeleton />;
   if (!data) return null;
 
-  const hasFilters =
-    tierFilter !== "all" || ownerFilter !== "" || search.trim() !== "";
+  const activeFilterCount =
+    (tierFilter !== "all" ? 1 : 0) + (ownerFilter !== "" ? 1 : 0);
+  const hasFilters = activeFilterCount > 0 || search.trim() !== "";
   const years =
     data.availableYears && data.availableYears.length > 0
       ? data.availableYears
       : [now.getFullYear(), now.getFullYear() - 1];
 
-  const viewsChartData = [...filteredRows]
+  // Stacked bar chart: Reels + Carousels + Photo Posts per page
+  const stackedChartData = [...filteredRows]
     .sort((a, b) => (b.totalViews ?? 0) - (a.totalViews ?? 0))
     .slice(0, 12)
     .map((r) => ({
       city: r.cityName,
-      totalViews: r.totalViews ?? 0,
-      viewsGained: r.viewsGained ?? 0,
+      reels: r.reelOnlyViews ?? 0,
+      carousels: r.carouselViews ?? 0,
+      posts: r.singlePostViews ?? 0,
+      total: r.totalViews ?? 0,
     }));
 
+  const hasStackedChartData = stackedChartData.some((d) => d.total > 0);
+
+  // Format Share chart data
+  const totalViewsSafe = Math.max(1, scopedTotals.totalViews ?? 0);
+  const formatChartData = [
+    {
+      format: "Reels",
+      views: scopedTotals.reelOnlyViews ?? 0,
+      count: scopedTotals.reelsUploaded,
+      share: Math.round(((scopedTotals.reelOnlyViews ?? 0) / totalViewsSafe) * 1000) / 10,
+      color: "var(--primary)",
+    },
+    {
+      format: "Carousels",
+      views: scopedTotals.carouselViews ?? 0,
+      count: scopedTotals.carouselsUploaded,
+      share: Math.round(((scopedTotals.carouselViews ?? 0) / totalViewsSafe) * 1000) / 10,
+      color: "var(--info)",
+    },
+    {
+      format: "Photo Posts",
+      views: scopedTotals.singlePostViews ?? 0,
+      count: scopedTotals.singlePostsUploaded,
+      share: Math.round(((scopedTotals.singlePostViews ?? 0) / totalViewsSafe) * 1000) / 10,
+      color: "var(--warning)",
+    },
+  ];
+
   const followersChartData = [...filteredRows]
-    .sort((a, b) => (b.followersGained ?? 0) - (a.followersGained ?? 0))
+    .sort((a, b) => (b.followersEnd ?? 0) - (a.followersEnd ?? 0))
     .slice(0, 12)
     .map((r) => ({
       city: r.cityName,
-      followersGained: r.followersGained ?? 0,
+      followers: r.followersEnd ?? 0,
+      delta: r.followersGained ?? 0,
     }));
 
-  const hasViewsChartData = viewsChartData.some(
-    (d) => d.totalViews > 0 || d.viewsGained > 0
-  );
-  const hasFollowersChartData = followersChartData.some(
-    (d) => d.followersGained !== 0
-  );
+  const hasFollowersChartData = followersChartData.some((d) => d.followers > 0);
 
   return (
     <div className="space-y-4">
-      {/* 1. Header + View Mode Switcher + Month/Year Picker (unified 64px top navbar) */}
+      {/* 1. Unified Top Navbar */}
       <PageHeaderBar
         title="Monthly Views & Growth"
         badges={
@@ -461,16 +625,16 @@ export default function MonthlyViewsPage() {
         }
         subtitle={
           viewMode === "monthly"
-            ? "Monthly reels uploaded, total views, followers gained & stories shared per page"
+            ? "All-format monthly views (Reels + Carousels + Photo Posts), averages, followers & execution"
             : "Multi-year archive comparing locked month-end snapshots and late viral views"
         }
         actions={
           <>
-            <div className="seg-group inline-flex text-xs">
+            <div className="seg-group inline-flex h-8 items-center text-xs">
               <button
                 type="button"
                 onClick={() => setViewMode("monthly")}
-                className={`rounded-md px-2.5 py-1 font-semibold transition-colors duration-150 ${
+                className={`inline-flex h-7 items-center rounded-[6px] px-2.5 font-semibold transition-colors duration-150 ${
                   viewMode === "monthly" ? "seg-item-active" : "seg-item"
                 }`}
               >
@@ -479,7 +643,7 @@ export default function MonthlyViewsPage() {
               <button
                 type="button"
                 onClick={() => setViewMode("yoy")}
-                className={`rounded-md px-2.5 py-1 font-semibold transition-colors duration-150 ${
+                className={`inline-flex h-7 items-center rounded-[6px] px-2.5 font-semibold transition-colors duration-150 ${
                   viewMode === "yoy" ? "seg-item-active" : "seg-item"
                 }`}
               >
@@ -492,7 +656,7 @@ export default function MonthlyViewsPage() {
                 <select
                   value={month}
                   onChange={(e) => setMonth(Number(e.target.value))}
-                  className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+                  className="input-dark h-8 rounded-lg px-2.5 text-xs font-semibold"
                   aria-label="Select month"
                 >
                   {MONTHS.map((m, idx) => (
@@ -504,7 +668,7 @@ export default function MonthlyViewsPage() {
                 <select
                   value={year}
                   onChange={(e) => setYear(Number(e.target.value))}
-                  className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-semibold tabular-nums"
+                  className="input-dark h-8 rounded-lg px-2.5 text-xs font-semibold tabular-nums"
                   aria-label="Select year"
                 >
                   {years.map((y) => (
@@ -516,10 +680,10 @@ export default function MonthlyViewsPage() {
                 <button
                   type="button"
                   onClick={handleExportCsv}
-                  className="btn-primary-gradient inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+                  className="btn-primary-gradient inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold whitespace-nowrap"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Export CSV
+                  CSV
                 </button>
               </>
             )}
@@ -538,748 +702,908 @@ export default function MonthlyViewsPage() {
         />
       ) : (
         <>
-
-      {/* 2. Compact 5-Card Monthly Totals Strip (Reacts to Filters) */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-        <MetricCard
-          label="Total Views"
-          value={formatCompact(scopedTotals.totalViews)}
-          badge={data.cycle.label}
-          subtext={
-            scopedTotals.viewsGained !== null
-              ? `+${formatCompact(scopedTotals.viewsGained)} gained incl. older`
-              : "No view data this month"
-          }
-          tone="accent"
-          icon={<TrendingUp className="h-3.5 w-3.5" />}
-        />
-        <MetricCard
-          label="Reels Uploaded"
-          value={formatNumber(scopedTotals.reelsUploaded)}
-          subtext={
-            scopedTotals.avgViewsPerReel !== null
-              ? `Avg ${formatCompact(scopedTotals.avgViewsPerReel)} views / reel`
-              : `Across ${scopedTotals.count} pages`
-          }
-          tone="accent"
-          icon={<Film className="h-3.5 w-3.5" />}
-        />
-        <MetricCard
-          label="Followers Gained"
-          value={
-            scopedTotals.followersGained !== null
-              ? `${scopedTotals.followersGained >= 0 ? "+" : ""}${formatCompact(scopedTotals.followersGained)}`
-              : "—"
-          }
-          badge={
-            scopedTotals.followerGrowthPct !== null
-              ? `${scopedTotals.followerGrowthPct >= 0 ? "+" : ""}${scopedTotals.followerGrowthPct}%`
-              : undefined
-          }
-          subtext={`Net growth across ${scopedTotals.count} pages`}
-          tone="success"
-          icon={<UserPlus className="h-3.5 w-3.5" />}
-        />
-        <MetricCard
-          label="Stories Shared"
-          value={formatNumber(scopedTotals.storiesShared)}
-          subtext={
-            data.cycle.elapsedDays > 0 && scopedTotals.count > 0
-              ? `Avg ${(scopedTotals.storiesShared / (data.cycle.elapsedDays * scopedTotals.count)).toFixed(1)} stories / page / day`
-              : "Archived before 24h expiry"
-          }
-          tone="default"
-          icon={<Images className="h-3.5 w-3.5" />}
-        />
-        <MetricCard
-          label="Monthly Rate"
-          value={formatPct(scopedTotals.completionPct)}
-          subtext={`Day ${data.cycle.elapsedDays} of ${data.cycle.totalDays} · excl. incomplete`}
-          tone="success"
-          icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-        />
-      </div>
-
-      {/* 3. Visual Comparison Charts (Monthly Views + Followers Gained) */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <div className="card-surface xl:col-span-7 p-4">
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[13px] font-bold text-fg">
-                Monthly Reel Views by Page ({data.cycle.label})
-              </h2>
-              <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-fg-muted">
-                <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-full bg-primary" />
-                  Purple = views on reels uploaded this month,
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-full bg-chart-secondary" />
-                  light violet = total gained incl. older reels
-                </span>
-              </p>
-            </div>
-          </div>
-          <div className="h-48">
-            {!hasViewsChartData ? (
-              <div className="glow-border glow-1 flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-surface-2-dim px-4 text-center text-xs text-fg-muted">
-                No reel view data available for {data.cycle.label}.
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={viewsChartData} margin={{ bottom: 18 }}>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke="var(--chart-grid)"
-                    vertical={false}
-                  />
-                  <XAxis
-                    dataKey="city"
-                    angle={-25}
-                    textAnchor="end"
-                    interval={0}
-                    height={48}
-                    tick={{ fontSize: 10, fill: "var(--text-muted)" }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
-                    tickFormatter={(v) => formatCompact(Number(v))}
-                    axisLine={false}
-                    tickLine={false}
-                    width={42}
-                  />
-                  <Tooltip
-                    cursor={{ fill: "var(--primary-soft)" }}
-                    formatter={(v, name) => [
-                      formatNumber(Number(v)),
-                      name === "totalViews"
-                        ? "Reels Uploaded This Month"
-                        : "Total Gained (incl. older)",
-                    ]}
-                    contentStyle={{
-                      backgroundColor: "var(--surface-3)",
-                      borderRadius: 8,
-                      border: "1px solid var(--border-strong)",
-                      color: "var(--text)",
-                      fontSize: 11.5,
-                      boxShadow: "var(--glow-halo-sm)",
-                    }}
-                    labelStyle={{ color: "var(--text)", fontWeight: 600 }}
-                    itemStyle={{ color: "var(--text-muted)" }}
-                  />
-                  <Bar
-                    dataKey="totalViews"
-                    fill="var(--primary)"
-                    radius={[3, 3, 0, 0]}
-                  />
-                  <Bar
-                    dataKey="viewsGained"
-                    fill="var(--chart-secondary)"
-                    radius={[3, 3, 0, 0]}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-
-        <div className="card-surface xl:col-span-5 p-4">
-          <div className="mb-2.5">
-            <h2 className="text-[13px] font-bold text-fg">
-              Followers Gained by Page ({data.cycle.label})
-            </h2>
-            <p className="text-[11px] text-fg-muted">
-              Net new followers captured across each city page this month
-            </p>
-          </div>
-          <div className="h-48">
-            {!hasFollowersChartData ? (
-              <div className="glow-border glow-1 flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-surface-2-dim px-4 text-center text-xs text-fg-muted">
-                No follower growth data available for {data.cycle.label}.
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={followersChartData} margin={{ bottom: 18 }}>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke="var(--chart-grid)"
-                    vertical={false}
-                  />
-                  <XAxis
-                    dataKey="city"
-                    angle={-25}
-                    textAnchor="end"
-                    interval={0}
-                    height={48}
-                    tick={{ fontSize: 10, fill: "var(--text-muted)" }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
-                    tickFormatter={(v) => formatCompact(Number(v))}
-                    axisLine={false}
-                    tickLine={false}
-                    width={36}
-                  />
-                  <Tooltip
-                    cursor={{ fill: "var(--primary-soft)" }}
-                    formatter={(v) => [
-                      `+${formatNumber(Number(v))}`,
-                      "Followers Gained",
-                    ]}
-                    contentStyle={{
-                      backgroundColor: "var(--surface-3)",
-                      borderRadius: 8,
-                      border: "1px solid var(--border-strong)",
-                      color: "var(--text)",
-                      fontSize: 11.5,
-                      boxShadow: "var(--glow-halo-sm)",
-                    }}
-                    labelStyle={{ color: "var(--text)", fontWeight: 600 }}
-                    itemStyle={{ color: "var(--text-muted)" }}
-                  />
-                  <Bar
-                    dataKey="followersGained"
-                    fill="var(--primary)"
-                    radius={[3, 3, 0, 0]}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* 4. Classification & Filtering Toolbar */}
-      <div className="card-panel p-3 space-y-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search city page, @handle, or owner..."
-              className="input-dark w-full rounded-lg py-1.5 pl-8 pr-3 text-xs"
+          {/* 2. Clean 5-Card All-Format KPI Strip */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+            <MetricCard
+              label="Total Views (All Formats)"
+              value={formatCompact(scopedTotals.totalViews)}
+              badge={data.cycle.label}
+              subtext={
+                scopedTotals.totalViews !== null
+                  ? `Reels ${formatCompact(scopedTotals.reelOnlyViews ?? 0)} · Car. ${formatCompact(scopedTotals.carouselViews ?? 0)} · Posts ${formatCompact(scopedTotals.singlePostViews ?? 0)}`
+                  : "No view data this month"
+              }
+              tone="accent"
+              icon={<TrendingUp className="h-3.5 w-3.5" />}
+            />
+            <MetricCard
+              label="Content Published"
+              value={`${formatNumber(scopedTotals.totalPublished)} Items`}
+              badge={`${scopedTotals.count} pages`}
+              subtext={`${formatNumber(scopedTotals.reelsUploaded)} Reels · ${formatNumber(scopedTotals.carouselsUploaded)} Carousels · ${formatNumber(scopedTotals.singlePostsUploaded)} Posts`}
+              tone="accent"
+              icon={<Film className="h-3.5 w-3.5" />}
+            />
+            <MetricCard
+              label="Avg Views / Item"
+              value={
+                scopedTotals.avgViewsPerItem !== null
+                  ? `${formatCompact(scopedTotals.avgViewsPerItem)} / item`
+                  : "—"
+              }
+              subtext={`Reels ${formatCompact(scopedTotals.avgViewsPerReel)}/r · Car. ${formatCompact(scopedTotals.avgViewsPerCarousel)}/c · Posts ${formatCompact(scopedTotals.avgViewsPerSinglePost)}/p`}
+              tone="default"
+              icon={<BarChart3 className="h-3.5 w-3.5" />}
+            />
+            <MetricCard
+              label="Followers"
+              value={
+                scopedTotals.followersEnd !== null
+                  ? `${formatNumber(scopedTotals.followersEnd)} Total`
+                  : "—"
+              }
+              badge={
+                scopedTotals.followersGained !== null
+                  ? `${formatSigned(scopedTotals.followersGained)} net`
+                  : undefined
+              }
+              subtext={
+                scopedTotals.followerGrowthPct !== null &&
+                scopedTotals.followerGrowthPct !== 0
+                  ? `${scopedTotals.followerGrowthPct > 0 ? "+" : ""}${scopedTotals.followerGrowthPct}% in ${data.cycle.label}`
+                  : `Live across ${scopedTotals.count} pages`
+              }
+              tone={(scopedTotals.followersGained ?? 0) < 0 ? "warning" : "success"}
+              icon={<UserPlus className="h-3.5 w-3.5" />}
+            />
+            <MetricCard
+              label="Monthly Execution"
+              value={formatPct(scopedTotals.workRatePct)}
+              badge={`${formatNumber(scopedTotals.storiesShared)} Stories`}
+              subtext={`Day ${data.cycle.elapsedDays} of ${data.cycle.totalDays} · Reels + Stories`}
+              tone={
+                (scopedTotals.workRatePct ?? 0) >= 75
+                  ? "success"
+                  : (scopedTotals.workRatePct ?? 0) > 0
+                    ? "warning"
+                    : "default"
+              }
+              icon={<CheckCircle2 className="h-3.5 w-3.5" />}
             />
           </div>
 
-          <select
-            value={ownerFilter}
-            onChange={(e) => setOwnerFilter(e.target.value)}
-            className="input-dark rounded-lg px-2.5 py-1.5 text-xs font-medium"
-          >
-            <option value="">All Owners ({owners.length})</option>
-            {owners.map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
-          </select>
-
-          <div className="seg-group inline-flex items-center text-[11px]">
-            <span className="inline-flex items-center gap-1 px-2 text-fg-subtle">
-              <Layers className="h-3 w-3" />
-              View:
-            </span>
-            {(
-              [
-                { id: "tier", label: "Classified by Tier" },
-                { id: "owner", label: "By Owner" },
-                { id: "flat", label: "Flat Table" },
-              ] as const
-            ).map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => setGroupMode(g.id)}
-                className={`rounded-md px-2 py-1 font-medium transition-colors duration-150 ${
-                  groupMode === g.id ? "seg-item-active" : "seg-item"
-                }`}
-              >
-                {g.label}
-              </button>
-            ))}
-          </div>
-
-          {hasFilters && (
-            <button
-              type="button"
-              onClick={() => {
-                setTierFilter("all");
-                setOwnerFilter("");
-                setSearch("");
-              }}
-              className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold"
-            >
-              <X className="h-3.5 w-3.5" /> Reset
-            </button>
-          )}
-        </div>
-
-        {/* Classification Tier Chips */}
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
-          <button
-            type="button"
-            onClick={() => setTierFilter("all")}
-            className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors duration-150 ${
-              tierFilter === "all" ? "chip-filter-active" : "chip-filter"
-            }`}
-          >
-            All Pages ({data.summary.totalPages})
-          </button>
-          {TIER_ORDER.map((tier) => (
-            <button
-              key={tier}
-              type="button"
-              onClick={() => setTierFilter(tier)}
-              className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors duration-150 ${
-                tierFilter === tier ? "chip-filter-active" : "chip-filter"
-              }`}
-            >
-              {TIER_META[tier].label} ({data.summary.tierCounts[tier]})
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* 5. Classified Monthly Performance Table (Fixed Proportions, 0px Overflow) */}
-      <div className="card-surface overflow-hidden">
-        {filteredRows.length === 0 ? (
-          <div className="p-6">
-            <EmptyState
-              icon={<TrendingUp className="h-4 w-4" />}
-              title="No pages match this filter"
-              description="Reset filters or select another month to view monthly reels, views, followers gained, and stories shared."
-            />
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[940px] table-fixed border-collapse text-left text-xs">
-              <colgroup>
-                <col className="w-[21%]" />
-                <col className="w-[10%]" />
-                <col className="w-[15%]" />
-                <col className="w-[10%]" />
-                <col className="w-[14%]" />
-                <col className="w-[12%]" />
-                <col className="w-[9%]" />
-                <col className="w-[9%]" />
-              </colgroup>
-              <thead className="bg-surface-2">
-                <tr className="border-b border-border text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
-                  <th className="border-r border-border px-3.5 py-2.5 whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("cityName")}
-                      className="inline-flex items-center gap-1 transition-colors duration-150 hover:text-fg"
-                    >
-                      Instagram Page
-                      <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("reelsUploaded")}
-                      className="inline-flex items-center justify-end gap-1 transition-colors duration-150 hover:text-fg"
-                    >
+          {/* 3. Clean 2-Panel Visual Charts (Stacked All-Format Views + Format Share / Followers) */}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            <div className="card-surface xl:col-span-7 p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[13px] font-bold text-fg">
+                    Monthly Views by Page — All Formats ({data.cycle.label})
+                  </h2>
+                  <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-fg-muted">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-primary" />
                       Reels
-                      <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("totalViews")}
-                      className="inline-flex items-center justify-end gap-1 transition-colors duration-150 hover:text-fg"
-                    >
-                      Total Views
-                      <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("avgViewsPerReel")}
-                      className="inline-flex items-center justify-end gap-1 transition-colors duration-150 hover:text-fg"
-                    >
-                      Avg / Reel
-                      <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("followersGained")}
-                      className="inline-flex items-center justify-end gap-1 transition-colors duration-150 hover:text-fg"
-                    >
-                      Followers Gain
-                      <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("storiesShared")}
-                      className="inline-flex items-center justify-end gap-1 transition-colors duration-150 hover:text-fg"
-                    >
-                      Stories Shared
-                      <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("completionPct")}
-                      className="inline-flex items-center justify-end gap-1 transition-colors duration-150 hover:text-fg"
-                    >
-                      Rate
-                      <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-2.5 text-right whitespace-nowrap">
-                    Report
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border bg-surface">
-                {groupedSections.map((group) => {
-                  const isCollapsed = Boolean(collapsedGroups[group.id]);
-                  const groupViews = group.rows.reduce(
-                    (s, r) => s + (r.totalViews ?? 0),
-                    0
-                  );
-                  const hasGroupViews = group.rows.some(
-                    (r) => r.totalViews !== null
-                  );
-                  const groupReels = group.rows.reduce(
-                    (s, r) => s + r.reelsUploaded,
-                    0
-                  );
-                  const groupAvgPerReel =
-                    hasGroupViews && groupReels > 0
-                      ? Math.round(groupViews / groupReels)
-                      : null;
-                  const groupFollowers = group.rows.reduce(
-                    (s, r) => s + (r.followersGained ?? 0),
-                    0
-                  );
-                  const hasGroupFollowers = group.rows.some(
-                    (r) => r.followersGained !== null
-                  );
-                  const groupStories = group.rows.reduce(
-                    (s, r) => s + r.storiesShared,
-                    0
-                  );
-                  const groupCompleteDays = group.rows.reduce(
-                    (s, r) => s + r.daysComplete,
-                    0
-                  );
-                  const groupCountableDays = group.rows.reduce(
-                    (s, r) => s + r.countableDays,
-                    0
-                  );
-                  const groupRate =
-                    groupCountableDays > 0
-                      ? Math.round(
-                          (groupCompleteDays / groupCountableDays) * 1000
-                        ) / 10
-                      : null;
-                  const tierBorder =
-                    "tier" in group && group.tier
-                      ? TIER_META[group.tier].border
-                      : "border-l-primary";
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-info" />
+                      Carousels
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-warning" />
+                      Photo Posts
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <div style={{ height: 210 }}>
+                {!hasStackedChartData ? (
+                  <div className="glow-border glow-1 flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-surface-2-dim px-4 text-center text-xs text-fg-muted">
+                    No view data available for {data.cycle.label}.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={210}>
+                    <BarChart data={stackedChartData} margin={{ bottom: 14, right: 8 }}>
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        stroke="var(--chart-grid)"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="city"
+                        angle={-20}
+                        textAnchor="end"
+                        interval={0}
+                        height={44}
+                        tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
+                        tickFormatter={(v) => formatCompact(Number(v))}
+                        axisLine={false}
+                        tickLine={false}
+                        width={46}
+                      />
+                      <Tooltip
+                        cursor={{ fill: "var(--primary-soft)" }}
+                        formatter={(v, name) => [
+                          formatNumber(Number(v)),
+                          name === "reels"
+                            ? "Reels Views"
+                            : name === "carousels"
+                              ? "Carousel Views"
+                              : "Photo Post Views",
+                        ]}
+                        contentStyle={{
+                          backgroundColor: "var(--surface-3)",
+                          borderRadius: 8,
+                          border: "1px solid var(--border-strong)",
+                          color: "var(--text)",
+                          fontSize: 11.5,
+                          boxShadow: "var(--glow-halo-sm)",
+                        }}
+                        labelStyle={{ color: "var(--text)", fontWeight: 600 }}
+                        itemStyle={{ color: "var(--text-muted)" }}
+                      />
+                      <Bar
+                        dataKey="reels"
+                        stackId="views"
+                        fill="var(--primary)"
+                        radius={[0, 0, 0, 0]}
+                        maxBarSize={42}
+                      />
+                      <Bar
+                        dataKey="carousels"
+                        stackId="views"
+                        fill="var(--info)"
+                        radius={[0, 0, 0, 0]}
+                        maxBarSize={42}
+                      />
+                      <Bar
+                        dataKey="posts"
+                        stackId="views"
+                        fill="var(--warning)"
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={42}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
 
-                  return (
-                    <Fragment key={group.id}>
-                      {group.title && (
-                        <tr
-                          onClick={() => toggleGroupCollapse(group.id)}
-                          className={`cursor-pointer border-y border-border border-l-[3px] bg-surface-2 transition-colors duration-150 hover:bg-surface-3 ${tierBorder}`}
-                        >
-                          {/* Col 1: Group label & count */}
-                          <td className="border-r border-border px-3 py-2">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              {isCollapsed ? (
-                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-                              ) : (
-                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-                              )}
-                              <span className="truncate font-display text-xs font-semibold text-fg">
-                                {group.title}
-                              </span>
-                              <span className="shrink-0 rounded border border-border-strong bg-surface-3 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-fg-muted">
-                                {group.rows.length}
-                              </span>
-                            </div>
-                          </td>
-
-                          {/* Col 2: Reels subtotal aligned with Reels column */}
-                          <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-fg">
-                            {formatNumber(groupReels)}
-                          </td>
-
-                          {/* Col 3: Views subtotal aligned with Total Views column */}
-                          <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-fg">
-                            {hasGroupViews ? formatCompact(groupViews) : "—"}
-                          </td>
-
-                          {/* Col 4: Avg / Reel aligned with Avg / Reel column */}
-                          <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-fg-muted">
-                            {formatCompact(groupAvgPerReel)}
-                          </td>
-
-                          {/* Col 5: Followers Gain subtotal aligned with Followers Gain column */}
-                          <td
-                            className={`border-r border-border px-3 py-2 text-right font-semibold tabular-nums ${
-                              !hasGroupFollowers
-                                ? "text-fg-muted"
-                                : groupFollowers >= 0
-                                  ? "text-success"
-                                  : "text-danger"
-                            }`}
-                          >
-                            {hasGroupFollowers
-                              ? `${groupFollowers >= 0 ? "+" : ""}${formatNumber(groupFollowers)}`
-                              : "—"}
-                          </td>
-
-                          {/* Col 6: Stories Shared subtotal aligned with Stories Shared column */}
-                          <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-fg">
-                            {formatNumber(groupStories)}
-                          </td>
-
-                          {/* Col 7: Group compliance rate aligned with Rate column */}
-                          <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-fg">
-                            {formatPct(groupRate)}
-                          </td>
-
-                          {/* Col 8: Subtotal label */}
-                          <td className="px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
-                            Subtotal
-                          </td>
-                        </tr>
-                      )}
-
-                      {!isCollapsed &&
-                        group.rows.map((r) => {
-                          const tierInfo = TIER_META[r.classification];
-                          return (
-                            <tr
-                              key={r.pageId}
-                              className="transition-colors duration-150 hover:bg-surface-3"
-                            >
-                              {/* Col 1: Page & Tier */}
-                              <td className="border-r border-border px-3.5 py-2.5">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <Link
-                                    href={`/pages/${r.pageId}`}
-                                    className="truncate font-semibold text-fg transition-colors duration-150 hover:text-primary-light"
-                                  >
-                                    {r.cityName}
-                                  </Link>
-                                  <span
-                                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-semibold leading-none ${tierInfo.badge}`}
-                                  >
-                                    {tierInfo.short}
-                                  </span>
-                                </div>
-                                <div className="mt-0.5 truncate text-[10.5px] text-fg-muted">
-                                  {r.username ? `@${r.username}` : "Unconnected"}
-                                  {r.ownerLabel ? ` · ${r.ownerLabel}` : ""}
-                                </div>
-                              </td>
-
-                              {/* Col 2: Reels Uploaded + Carousels & Posts */}
-                              <td className="border-r border-border px-3 py-2.5 text-right">
-                                <div className="font-bold tabular-nums text-fg">
-                                  {formatNumber(r.reelsUploaded)} Reels
-                                </div>
-                                {(r.feedPostsUploaded ?? 0) > 0 ? (
-                                  <div className="text-[10px] font-semibold tabular-nums text-info">
-                                    +{formatPostsCarouselsSummary(r.carouselsUploaded ?? 0, r.singlePostsUploaded ?? 0)}
-                                  </div>
-                                ) : (
-                                  <div className="text-[10.5px] tabular-nums text-fg-subtle">
-                                    {data.cycle.elapsedDays > 0
-                                      ? `${((r.reelsUploaded / data.cycle.elapsedDays) * 7).toFixed(1)}/week`
-                                      : "this month"}
-                                  </div>
-                                )}
-                              </td>
-
-                              {/* Col 3: Total Views */}
-                              <td className="border-r border-border px-3 py-2.5 text-right">
-                                <div className="flex items-center justify-end gap-1">
-                                  <span className="font-bold tabular-nums text-fg">
-                                    {formatCompact(r.totalViews)}
-                                  </span>
-                                  {r.viewsDeltaPct !== null && (
-                                    <span
-                                      title={`vs ${data.previousCycleLabel}`}
-                                      className={`inline-flex items-center text-[10px] font-semibold tabular-nums ${
-                                        r.viewsDeltaPct >= 0
-                                          ? "text-success"
-                                          : "text-danger"
-                                      }`}
-                                    >
-                                      {r.viewsDeltaPct >= 0 ? (
-                                        <ArrowUpRight className="h-3 w-3" />
-                                      ) : (
-                                        <ArrowDownRight className="h-3 w-3" />
-                                      )}
-                                      {Math.abs(r.viewsDeltaPct).toFixed(0)}%
-                                    </span>
-                                  )}
-                                </div>
-                                {r.monthlyViewsTarget ? (
-                                  <div className="truncate text-[10.5px] font-semibold tabular-nums text-primary-light">
-                                    {formatPct(r.targetProgressPct)} of{" "}
-                                    {formatCompact(r.monthlyViewsTarget)}
-                                  </div>
-                                ) : r.lateViewsSinceClose &&
-                                  r.lockedMonthEndViews !== null &&
-                                  r.lockedMonthEndViews !== undefined ? (
-                                  <div
-                                    title={`Month-end locked: ${formatNumber(r.lockedMonthEndViews)} · Late views gained after close: +${formatNumber(r.lateViewsSinceClose)}`}
-                                    className="truncate text-[10.5px] tabular-nums text-primary-light"
-                                  >
-                                    Locked {formatCompact(r.lockedMonthEndViews)}{" "}
-                                    (+{formatCompact(r.lateViewsSinceClose)} late)
-                                  </div>
-                                ) : (
-                                  <div className="truncate text-[10.5px] tabular-nums text-fg-subtle">
-                                    +{formatCompact(r.viewsGained)} gained
-                                  </div>
-                                )}
-                              </td>
-
-                              {/* Col 4: Avg / Reel */}
-                              <td className="border-r border-border px-3 py-2.5 text-right">
-                                <div className="font-semibold tabular-nums text-fg">
-                                  {formatCompact(r.avgViewsPerReel)}
-                                </div>
-                                <div className="text-[10.5px] text-fg-subtle">
-                                  per reel
-                                </div>
-                              </td>
-
-                              {/* Col 5: Followers Gained */}
-                              <td className="border-r border-border px-3 py-2.5 text-right">
-                                <div
-                                  className={`font-bold tabular-nums ${
-                                    r.followersGained === null
-                                      ? "text-fg-subtle"
-                                      : r.followersGained >= 0
-                                        ? "text-success"
-                                        : "text-danger"
-                                  }`}
-                                >
-                                  {r.followersGained !== null
-                                    ? `${r.followersGained >= 0 ? "+" : ""}${formatNumber(r.followersGained)}`
-                                    : "—"}
-                                  {r.followerGrowthPct !== null && (
-                                    <span className="ml-1 text-[10px] font-semibold">
-                                      ({r.followerGrowthPct >= 0 ? "+" : ""}
-                                      {r.followerGrowthPct}%)
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="truncate text-[10.5px] tabular-nums text-fg-subtle">
-                                  {r.followersEnd !== null
-                                    ? `${formatCompact(r.followersEnd)} total`
-                                    : "No snapshot"}
-                                </div>
-                              </td>
-
-                              {/* Col 6: Stories Shared */}
-                              <td className="border-r border-border px-3 py-2.5 text-right">
-                                <div className="font-bold tabular-nums text-fg">
-                                  {formatNumber(r.storiesShared)}
-                                </div>
-                                <div className="text-[10.5px] tabular-nums text-fg-subtle">
-                                  {r.avgStoriesPerDay !== null
-                                    ? `${r.avgStoriesPerDay}/day`
-                                    : "archived"}
-                                </div>
-                              </td>
-
-                              {/* Col 7: Monthly Compliance Rate */}
-                              <td className="border-r border-border px-3 py-2.5 text-right">
-                                <div className="font-bold tabular-nums text-fg">
-                                  {formatPct(r.completionPct)}
-                                </div>
-                                <div className="text-[10.5px] tabular-nums text-fg-subtle">
-                                  {r.daysComplete}/{r.countableDays}d
-                                </div>
-                              </td>
-
-                              {/* Col 8: Page Report Link */}
-                              <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                                <Link
-                                  href={`/history/report/${r.pageId}?year=${year}&month=${month}`}
-                                  className="btn-secondary-dark inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold"
-                                >
-                                  <FileBarChart2 className="h-3 w-3" />
-                                  Report
-                                </Link>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-
-              {/* Fleet Totals Footer Row */}
-              <tfoot className="border-t-2 border-border-strong bg-surface-2 font-semibold text-fg">
-                <tr>
-                  <td className="border-r border-border px-3.5 py-2.5">
-                    Total ({scopedTotals.count}{" "}
-                    {scopedTotals.count === 1 ? "page" : "pages"})
-                  </td>
-                  <td className="border-r border-border px-3 py-2.5 text-right tabular-nums">
-                    {formatNumber(scopedTotals.reelsUploaded)}
-                  </td>
-                  <td className="border-r border-border px-3 py-2.5 text-right tabular-nums">
-                    {formatCompact(scopedTotals.totalViews)}
-                  </td>
-                  <td className="border-r border-border px-3 py-2.5 text-right tabular-nums">
-                    {formatCompact(scopedTotals.avgViewsPerReel)}
-                  </td>
-                  <td
-                    className={`border-r border-border px-3 py-2.5 text-right tabular-nums ${
-                      scopedTotals.followersGained === null
-                        ? "text-fg-muted"
-                        : scopedTotals.followersGained >= 0
-                          ? "text-success"
-                          : "text-danger"
+            <div className="card-surface xl:col-span-5 p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[13px] font-bold text-fg">
+                    {rightChartMode === "format"
+                      ? `Views by Content Format (${data.cycle.label})`
+                      : `Total Followers by Page (${data.cycle.label})`}
+                  </h2>
+                  <p className="text-[11px] text-fg-muted">
+                    {rightChartMode === "format"
+                      ? "How Reels, Carousels, and Photo Posts contribute to monthly views"
+                      : "Current live follower count across connected city pages"}
+                  </p>
+                </div>
+                <div className="seg-group inline-flex text-[10.5px]">
+                  <button
+                    type="button"
+                    onClick={() => setRightChartMode("format")}
+                    className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
+                      rightChartMode === "format" ? "seg-item-active" : "seg-item"
                     }`}
                   >
-                    {scopedTotals.followersGained !== null
-                      ? `+${formatNumber(scopedTotals.followersGained)}`
-                      : "—"}
-                  </td>
-                  <td className="border-r border-border px-3 py-2.5 text-right tabular-nums">
-                    {formatNumber(scopedTotals.storiesShared)}
-                  </td>
-                  <td className="border-r border-border px-3 py-2.5 text-right tabular-nums">
-                    {formatPct(scopedTotals.completionPct)}
-                  </td>
-                  <td className="px-3 py-2.5 text-right text-[10.5px] font-medium text-fg-muted">
-                    {data.cycle.label}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
+                    Formats
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightChartMode("followers")}
+                    className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
+                      rightChartMode === "followers" ? "seg-item-active" : "seg-item"
+                    }`}
+                  >
+                    Followers
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ height: 210 }}>
+                {rightChartMode === "format" ? (
+                  !hasStackedChartData ? (
+                    <div className="glow-border glow-1 flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-surface-2-dim px-4 text-center text-xs text-fg-muted">
+                      No format view data available for {data.cycle.label}.
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height={210}>
+                      <BarChart data={formatChartData} margin={{ bottom: 10, right: 8 }}>
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          stroke="var(--chart-grid)"
+                          vertical={false}
+                        />
+                        <XAxis
+                          dataKey="format"
+                          tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
+                          tickFormatter={(v) => formatCompact(Number(v))}
+                          axisLine={false}
+                          tickLine={false}
+                          width={46}
+                        />
+                        <Tooltip
+                          cursor={{ fill: "var(--primary-soft)" }}
+                          formatter={(v, _name, item) => {
+                            const payload = item?.payload as {
+                              count?: number;
+                              share?: number;
+                            };
+                            return [
+                              `${formatNumber(Number(v))} views (${payload?.share ?? 0}% · ${payload?.count ?? 0} published)`,
+                              "Format Total",
+                            ];
+                          }}
+                          contentStyle={{
+                            backgroundColor: "var(--surface-3)",
+                            borderRadius: 8,
+                            border: "1px solid var(--border-strong)",
+                            color: "var(--text)",
+                            fontSize: 11.5,
+                            boxShadow: "var(--glow-halo-sm)",
+                          }}
+                          labelStyle={{ color: "var(--text)", fontWeight: 600 }}
+                          itemStyle={{ color: "var(--text-muted)" }}
+                        />
+                        <Bar dataKey="views" radius={[5, 5, 0, 0]} maxBarSize={56}>
+                          {formatChartData.map((entry) => (
+                            <Cell key={entry.format} fill={entry.color} />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )
+                ) : !hasFollowersChartData ? (
+                  <div className="glow-border glow-1 flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-surface-2-dim px-4 text-center text-xs text-fg-muted">
+                    No follower data available for {data.cycle.label}.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={210}>
+                    <BarChart data={followersChartData} margin={{ bottom: 14, right: 8 }}>
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        stroke="var(--chart-grid)"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="city"
+                        angle={-20}
+                        textAnchor="end"
+                        interval={0}
+                        height={44}
+                        tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
+                        tickFormatter={(v) => formatCompact(Number(v))}
+                        axisLine={false}
+                        tickLine={false}
+                        width={38}
+                      />
+                      <Tooltip
+                        cursor={{ fill: "var(--primary-soft)" }}
+                        formatter={(v, _name, item) => {
+                          const delta = (item?.payload as { delta?: number })?.delta ?? 0;
+                          return [
+                            `${formatNumber(Number(v))} total (${formatSigned(delta)} net)`,
+                            "Followers",
+                          ];
+                        }}
+                        contentStyle={{
+                          backgroundColor: "var(--surface-3)",
+                          borderRadius: 8,
+                          border: "1px solid var(--border-strong)",
+                          color: "var(--text)",
+                          fontSize: 11.5,
+                          boxShadow: "var(--glow-halo-sm)",
+                        }}
+                        labelStyle={{ color: "var(--text)", fontWeight: 600 }}
+                        itemStyle={{ color: "var(--text-muted)" }}
+                      />
+                      <Bar
+                        dataKey="followers"
+                        fill="var(--success)"
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={42}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
           </div>
-        )}
-      </div>
+
+          {/* 4. Sleek Single-Row Toolbar (Zero Clutter) */}
+          <div className="card-panel p-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search city page, @handle, or handler..."
+                  className="input-dark h-8 w-full rounded-lg pl-8 pr-3 text-xs"
+                />
+              </div>
+
+              <div className="seg-group inline-flex h-8 items-center text-[11px]">
+                {(
+                  [
+                    { id: "flat", label: "All Pages" },
+                    { id: "tier", label: "By Tier" },
+                    { id: "owner", label: "By Handler" },
+                  ] as const
+                ).map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setGroupMode(g.id)}
+                    className={`inline-flex h-7 items-center rounded-[6px] px-2.5 font-semibold transition-colors duration-150 ${
+                      groupMode === g.id ? "seg-item-active" : "seg-item"
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Unified Filter Popover */}
+              <div className="relative" ref={filterRef}>
+                <button
+                  type="button"
+                  onClick={() => setFilterOpen((o) => !o)}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                    activeFilterCount > 0
+                      ? "border-primary-border bg-primary-soft text-primary-light"
+                      : "border-border-strong bg-surface-2 text-fg-muted hover:bg-surface-3 hover:text-fg"
+                  }`}
+                >
+                  <Filter className="h-3.5 w-3.5" />
+                  <span>Filter</span>
+                  {activeFilterCount > 0 && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded bg-primary px-1 text-[10px] font-bold text-white">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
+
+                {filterOpen && (
+                  <div className="glow-border glow-2 absolute right-0 top-10 z-30 w-64 rounded-xl border border-border-strong bg-surface-2 p-3 shadow-xl space-y-3">
+                    <div>
+                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                        Performance Tier
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setTierFilter("all")}
+                          className={`rounded-md px-2 py-1 text-[11px] font-medium ${
+                            tierFilter === "all" ? "chip-filter-active" : "chip-filter"
+                          }`}
+                        >
+                          All ({data.summary.totalPages})
+                        </button>
+                        {TIER_ORDER.map((tier) => (
+                          <button
+                            key={tier}
+                            type="button"
+                            onClick={() => setTierFilter(tier)}
+                            className={`rounded-md px-2 py-1 text-[11px] font-medium ${
+                              tierFilter === tier ? "chip-filter-active" : "chip-filter"
+                            }`}
+                          >
+                            {TIER_META[tier].short} ({data.summary.tierCounts[tier]})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                        Handler
+                      </div>
+                      <select
+                        value={ownerFilter}
+                        onChange={(e) => setOwnerFilter(e.target.value)}
+                        className="input-dark h-8 w-full rounded-lg px-2.5 text-xs font-medium"
+                      >
+                        <option value="">All Handlers ({owners.length})</option>
+                        {owners.map((o) => (
+                          <option key={o} value={o}>
+                            {o}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {hasFilters && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTierFilter("all");
+                          setOwnerFilter("");
+                          setSearch("");
+                          setFilterOpen(false);
+                        }}
+                        className="btn-secondary-dark inline-flex w-full items-center justify-center gap-1 rounded-lg py-1.5 text-xs font-semibold"
+                      >
+                        <X className="h-3.5 w-3.5" /> Reset Filters
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTierFilter("all");
+                    setOwnerFilter("");
+                    setSearch("");
+                  }}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-border-strong bg-surface-2 px-2 text-xs font-medium text-fg-muted hover:bg-surface-3 hover:text-fg"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 5. Clean All-Format Performance Table (9 Aligned Columns, Zero Pseudo-Element Shift) */}
+          <div className="card-surface overflow-hidden">
+            {filteredRows.length === 0 ? (
+              <div className="p-6">
+                <EmptyState
+                  icon={<TrendingUp className="h-4 w-4" />}
+                  title="No pages match this filter"
+                  description="Reset filters or select another month to view all-format monthly views and growth."
+                />
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[1020px] table-fixed border-collapse text-left text-xs">
+                  <colgroup>
+                    <col className="w-[18%]" />
+                    <col className="w-[13%]" />
+                    <col className="w-[11%]" />
+                    <col className="w-[13%]" />
+                    <col className="w-[12%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[8%]" />
+                    <col className="w-[7%]" />
+                  </colgroup>
+                  <thead className="bg-surface-2">
+                    <tr className="border-b border-border text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+                      <th className="border-r border-border px-3.5 py-2.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("cityName")}
+                          className="inline-flex items-center gap-1 transition-colors hover:text-fg"
+                        >
+                          Instagram Page
+                          <ArrowUpDown className="h-3 w-3" />
+                        </button>
+                      </th>
+                      <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("totalPublished")}
+                          className="inline-flex items-center justify-end gap-1 transition-colors hover:text-fg"
+                        >
+                          Published
+                          <ArrowUpDown className="h-3 w-3" />
+                        </button>
+                      </th>
+                      <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("reelOnlyViews")}
+                          className="inline-flex items-center justify-end gap-1 transition-colors hover:text-fg"
+                        >
+                          Reels Views
+                          <ArrowUpDown className="h-3 w-3" />
+                        </button>
+                      </th>
+                      <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("feedPostViews")}
+                          className="inline-flex items-center justify-end gap-1 transition-colors hover:text-fg"
+                        >
+                          Car. &amp; Post Views
+                          <ArrowUpDown className="h-3 w-3" />
+                        </button>
+                      </th>
+                      <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("totalViews")}
+                          className="inline-flex items-center justify-end gap-1 transition-colors hover:text-fg"
+                        >
+                          Total Views
+                          <ArrowUpDown className="h-3 w-3" />
+                        </button>
+                      </th>
+                      <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("avgViewsPerItem")}
+                          className="inline-flex items-center justify-end gap-1 transition-colors hover:text-fg"
+                        >
+                          Avg / Item
+                          <ArrowUpDown className="h-3 w-3" />
+                        </button>
+                      </th>
+                      <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("followersEnd")}
+                          className="inline-flex items-center justify-end gap-1 transition-colors hover:text-fg"
+                        >
+                          Followers
+                          <ArrowUpDown className="h-3 w-3" />
+                        </button>
+                      </th>
+                      <th className="border-r border-border px-3 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("workRatePct")}
+                          className="inline-flex items-center justify-end gap-1 transition-colors hover:text-fg"
+                        >
+                          Execution
+                          <ArrowUpDown className="h-3 w-3" />
+                        </button>
+                      </th>
+                      <th className="px-2.5 py-2.5 text-right whitespace-nowrap">
+                        Report
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border bg-surface">
+                    {groupedSections.map((group) => {
+                      const isCollapsed = Boolean(collapsedGroups[group.id]);
+                      const gReels = group.rows.reduce((s, r) => s + r.reelsUploaded, 0);
+                      const gCar = group.rows.reduce((s, r) => s + (r.carouselsUploaded ?? 0), 0);
+                      const gPosts = group.rows.reduce((s, r) => s + (r.singlePostsUploaded ?? 0), 0);
+                      const gPub = gReels + gCar + gPosts;
+                      const gReelViews = group.rows.reduce((s, r) => s + (r.reelOnlyViews ?? 0), 0);
+                      const gFeedViews = group.rows.reduce((s, r) => s + (r.feedPostViews ?? 0), 0);
+                      const gTotalViews = group.rows.reduce((s, r) => s + (r.totalViews ?? 0), 0);
+                      const hasGViews = group.rows.some((r) => r.totalViews !== null);
+                      const gAvgItem = hasGViews && gPub > 0 ? Math.round(gTotalViews / gPub) : null;
+                      const gFollowersEnd = group.rows.reduce((s, r) => s + (r.followersEnd ?? 0), 0);
+                      const hasGFollowers = group.rows.some((r) => r.followersEnd !== null);
+                      const gWorkDone = group.rows.reduce((s, r) => s + (r.workDone ?? 0), 0);
+                      const gWorkTarget = group.rows.reduce((s, r) => s + (r.workTarget ?? 0), 0);
+                      const gWorkRate =
+                        gWorkTarget > 0
+                          ? Math.round((gWorkDone / gWorkTarget) * 1000) / 10
+                          : null;
+                      const tierBorder =
+                        "tier" in group && group.tier
+                          ? TIER_META[group.tier].border
+                          : "border-l-primary";
+
+                      return (
+                        <Fragment key={group.id}>
+                          {group.title && (
+                            <tr
+                              onClick={() => toggleGroupCollapse(group.id)}
+                              className={`cursor-pointer border-y border-border border-l-[3px] bg-surface-2 transition-colors duration-150 hover:bg-surface-3 ${tierBorder}`}
+                            >
+                              <td className="border-r border-border px-3 py-2">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {isCollapsed ? (
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+                                  ) : (
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+                                  )}
+                                  <span className="truncate font-display text-xs font-semibold text-fg">
+                                    {group.title}
+                                  </span>
+                                  <span className="shrink-0 rounded border border-border-strong bg-surface-3 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-fg-muted">
+                                    {group.rows.length}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-fg">
+                                {formatNumber(gPub)} items
+                              </td>
+                              <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-primary-light">
+                                {formatCompact(gReelViews)}
+                              </td>
+                              <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-info">
+                                {formatCompact(gFeedViews)}
+                              </td>
+                              <td className="border-r border-border px-3 py-2 text-right font-bold tabular-nums text-fg">
+                                {hasGViews ? formatCompact(gTotalViews) : "—"}
+                              </td>
+                              <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-fg-muted">
+                                {formatCompact(gAvgItem)}
+                              </td>
+                              <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-fg">
+                                {hasGFollowers ? formatNumber(gFollowersEnd) : "—"}
+                              </td>
+                              <td className="border-r border-border px-3 py-2 text-right font-semibold tabular-nums text-fg">
+                                {formatPct(gWorkRate)}
+                              </td>
+                              <td className="px-2.5 py-2 text-right text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                                Subtotal
+                              </td>
+                            </tr>
+                          )}
+
+                          {!isCollapsed &&
+                            group.rows.map((r) => {
+                              const tierInfo = TIER_META[r.classification];
+                              const carCount = r.carouselsUploaded ?? 0;
+                              const postCount = r.singlePostsUploaded ?? 0;
+                              const pubCount =
+                                r.totalPublished ??
+                                r.reelsUploaded + carCount + postCount;
+                              const carViews = r.carouselViews ?? 0;
+                              const postViews = r.singlePostViews ?? 0;
+                              const feedViews = r.feedPostViews ?? carViews + postViews;
+                              const workPct = r.workRatePct ?? r.completionPct;
+
+                              return (
+                                <tr
+                                  key={r.pageId}
+                                  className="transition-colors duration-150 hover:bg-surface-3"
+                                >
+                                  {/* Col 1: Page & Tier */}
+                                  <td className="border-r border-border px-3.5 py-2.5">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <Link
+                                        href={`/pages/${r.pageId}`}
+                                        className="truncate font-semibold text-fg transition-colors hover:text-primary-light"
+                                      >
+                                        {r.cityName}
+                                      </Link>
+                                      <span
+                                        className={`shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-semibold leading-none ${tierInfo.badge}`}
+                                      >
+                                        {tierInfo.short}
+                                      </span>
+                                    </div>
+                                    <div className="mt-0.5 truncate text-[10.5px] text-fg-muted">
+                                      {r.username ? `@${r.username}` : "Unconnected"}
+                                      {r.ownerLabel ? ` · ${r.ownerLabel}` : ""}
+                                    </div>
+                                  </td>
+
+                                  {/* Col 2: Published (Reels + Carousels + Posts) */}
+                                  <td className="border-r border-border px-3 py-2.5 text-right">
+                                    <div className="font-bold tabular-nums text-fg">
+                                      {formatNumber(pubCount)} items
+                                    </div>
+                                    <div className="mt-0.5 text-[10px] tabular-nums text-fg-muted whitespace-nowrap">
+                                      {r.reelsUploaded}R
+                                      {carCount > 0 ? ` · ${carCount}C` : ""}
+                                      {postCount > 0 ? ` · ${postCount}P` : ""}
+                                    </div>
+                                  </td>
+
+                                  {/* Col 3: Reels Views */}
+                                  <td className="border-r border-border px-3 py-2.5 text-right">
+                                    <div className="font-bold tabular-nums text-primary-light">
+                                      {r.reelOnlyViews !== null &&
+                                      r.reelOnlyViews !== undefined
+                                        ? formatCompact(r.reelOnlyViews)
+                                        : "—"}
+                                    </div>
+                                    <div className="mt-0.5 text-[10px] tabular-nums text-fg-subtle">
+                                      {r.avgViewsPerReel !== null
+                                        ? `${formatCompact(r.avgViewsPerReel)}/reel`
+                                        : `${r.reelsUploaded} reels`}
+                                    </div>
+                                  </td>
+
+                                  {/* Col 4: Carousels & Photo Posts Views */}
+                                  <td className="border-r border-border px-3 py-2.5 text-right">
+                                    <div className="font-bold tabular-nums text-info">
+                                      {carCount + postCount > 0
+                                        ? formatCompact(feedViews)
+                                        : "—"}
+                                    </div>
+                                    <div className="mt-0.5 text-[10px] tabular-nums text-fg-subtle whitespace-nowrap">
+                                      {carCount > 0 || postCount > 0
+                                        ? [
+                                            carCount > 0
+                                              ? `Car ${formatCompact(carViews)}`
+                                              : null,
+                                            postCount > 0
+                                              ? `Post ${formatCompact(postViews)}`
+                                              : null,
+                                          ]
+                                            .filter(Boolean)
+                                            .join(" · ")
+                                        : "No carousels/posts"}
+                                    </div>
+                                  </td>
+
+                                  {/* Col 5: Total Views (All Formats) */}
+                                  <td className="border-r border-border px-3 py-2.5 text-right">
+                                    <div className="flex items-center justify-end gap-1">
+                                      <span className="font-bold tabular-nums text-fg">
+                                        {formatCompact(r.totalViews)}
+                                      </span>
+                                      {r.viewsDeltaPct !== null && (
+                                        <span
+                                          title={`vs ${data.previousCycleLabel}`}
+                                          className={`inline-flex items-center text-[10px] font-semibold tabular-nums ${
+                                            r.viewsDeltaPct >= 0
+                                              ? "text-success"
+                                              : "text-danger"
+                                          }`}
+                                        >
+                                          {r.viewsDeltaPct >= 0 ? (
+                                            <ArrowUpRight className="h-3 w-3" />
+                                          ) : (
+                                            <ArrowDownRight className="h-3 w-3" />
+                                          )}
+                                          {Math.abs(Math.round(r.viewsDeltaPct))}%
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="mt-0.5 text-[10px] tabular-nums text-fg-subtle">
+                                      {r.totalViews && r.totalViews > 0
+                                        ? `${Math.round(((r.reelOnlyViews ?? 0) / r.totalViews) * 100)}% Reels`
+                                        : "All formats"}
+                                    </div>
+                                  </td>
+
+                                  {/* Col 6: Avg / Item (True All-Format Avg) */}
+                                  <td className="border-r border-border px-3 py-2.5 text-right">
+                                    <div className="font-semibold tabular-nums text-fg">
+                                      {formatCompact(r.avgViewsPerItem ?? r.avgViewsPerReel)}
+                                    </div>
+                                    <div className="mt-0.5 text-[10px] tabular-nums text-fg-subtle">
+                                      per item
+                                    </div>
+                                  </td>
+
+                                  {/* Col 7: Followers */}
+                                  <td className="border-r border-border px-3 py-2.5 text-right">
+                                    <div className="font-bold tabular-nums text-fg">
+                                      {r.followersEnd !== null
+                                        ? formatNumber(r.followersEnd)
+                                        : "—"}
+                                    </div>
+                                    <div
+                                      className={`mt-0.5 text-[10px] font-semibold tabular-nums ${
+                                        r.followersGained === null
+                                          ? "text-fg-subtle"
+                                          : r.followersGained > 0
+                                            ? "text-success"
+                                            : r.followersGained < 0
+                                              ? "text-danger"
+                                              : "text-fg-muted"
+                                      }`}
+                                    >
+                                      {r.followersGained !== null
+                                        ? `${formatSigned(r.followersGained)} net`
+                                        : "No baseline"}
+                                    </div>
+                                  </td>
+
+                                  {/* Col 8: Monthly Execution % + Stories */}
+                                  <td className="border-r border-border px-3 py-2.5 text-right">
+                                    <div
+                                      className={`font-bold tabular-nums ${
+                                        workPct === null
+                                          ? "text-fg-subtle"
+                                          : workPct >= 80
+                                            ? "text-success"
+                                            : workPct > 0
+                                              ? "text-warning"
+                                              : "text-danger"
+                                      }`}
+                                    >
+                                      {formatPct(workPct)}
+                                    </div>
+                                    <div className="mt-0.5 text-[10px] tabular-nums text-fg-subtle whitespace-nowrap">
+                                      {formatNumber(r.storiesShared)} Stories
+                                    </div>
+                                  </td>
+
+                                  {/* Col 9: Monthly Report Link */}
+                                  <td className="px-2.5 py-2.5 text-right">
+                                    <Link
+                                      href={`/history/report/${r.pageId}?year=${year}&month=${month}`}
+                                      className="btn-secondary-dark inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold"
+                                      title={`Open ${r.cityName} monthly report`}
+                                    >
+                                      <FileBarChart2 className="h-3 w-3 text-primary-light" />
+                                      View
+                                    </Link>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+
+                  {/* Clean Fleet Totals Footer (Exact 9 Columns Aligned) */}
+                  <tfoot className="border-t-2 border-border-strong bg-surface-2 font-semibold text-fg">
+                    <tr>
+                      <td className="border-r border-border px-3.5 py-2.5">
+                        Total ({scopedTotals.count}{" "}
+                        {scopedTotals.count === 1 ? "page" : "pages"})
+                      </td>
+                      <td className="border-r border-border px-3 py-2.5 text-right tabular-nums">
+                        <div>{formatNumber(scopedTotals.totalPublished)} items</div>
+                        <div className="text-[10px] font-normal text-fg-muted">
+                          {scopedTotals.reelsUploaded}R · {scopedTotals.carouselsUploaded}C · {scopedTotals.singlePostsUploaded}P
+                        </div>
+                      </td>
+                      <td className="border-r border-border px-3 py-2.5 text-right tabular-nums text-primary-light">
+                        <div>{formatCompact(scopedTotals.reelOnlyViews)}</div>
+                        <div className="text-[10px] font-normal text-fg-subtle">
+                          {formatCompact(scopedTotals.avgViewsPerReel)}/r
+                        </div>
+                      </td>
+                      <td className="border-r border-border px-3 py-2.5 text-right tabular-nums text-info">
+                        <div>{formatCompact(scopedTotals.feedPostViews)}</div>
+                        <div className="text-[10px] font-normal text-fg-subtle">
+                          C {formatCompact(scopedTotals.carouselViews ?? 0)} · P {formatCompact(scopedTotals.singlePostViews ?? 0)}
+                        </div>
+                      </td>
+                      <td className="border-r border-border px-3 py-2.5 text-right font-bold tabular-nums">
+                        {formatCompact(scopedTotals.totalViews)}
+                      </td>
+                      <td className="border-r border-border px-3 py-2.5 text-right tabular-nums text-fg-muted">
+                        {formatCompact(scopedTotals.avgViewsPerItem)}
+                      </td>
+                      <td className="border-r border-border px-3 py-2.5 text-right tabular-nums">
+                        <div>
+                          {scopedTotals.followersEnd !== null
+                            ? formatNumber(scopedTotals.followersEnd)
+                            : "—"}
+                        </div>
+                        <div className="text-[10px] font-normal text-fg-muted">
+                          {scopedTotals.followersGained !== null
+                            ? `${formatSigned(scopedTotals.followersGained)} net`
+                            : "—"}
+                        </div>
+                      </td>
+                      <td className="border-r border-border px-3 py-2.5 text-right tabular-nums">
+                        <div>{formatPct(scopedTotals.workRatePct)}</div>
+                        <div className="text-[10px] font-normal text-fg-muted">
+                          {formatNumber(scopedTotals.storiesShared)}S
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-2.5 text-right text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                        {data.cycle.label}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </div>
         </>
       )}
     </div>

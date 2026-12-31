@@ -30,19 +30,25 @@ export type PageClassification =
 function classifyPage(params: {
   views: number | null;
   completionPct: number | null;
+  workRatePct: number | null;
+  totalPublished: number;
   medianViews: number;
 }): PageClassification {
-  const { views, completionPct, medianViews } = params;
+  const { views, completionPct, workRatePct, totalPublished, medianViews } =
+    params;
   const v = views ?? 0;
-  const c = completionPct ?? 0;
+  const c = Math.max(completionPct ?? 0, workRatePct ?? 0);
 
-  if (v >= Math.max(400_000, medianViews * 1.25) && c >= 75) {
+  if (
+    v >= Math.max(100_000, medianViews * 1.5) ||
+    (v >= Math.max(50_000, medianViews * 1.25) && c >= 60)
+  ) {
     return "top";
   }
-  if ((v >= medianViews && c >= 65) || c >= 85) {
+  if (v >= medianViews || c >= 65) {
     return "strong";
   }
-  if (v > 0 && c >= 50) {
+  if (v > 0 && (totalPublished >= 10 || c >= 25)) {
     return "growing";
   }
   return "watchlist";
@@ -228,7 +234,16 @@ export async function GET(request: Request) {
       cm.totalReels,
       reelsCountByPage.get(page.id) ?? 0
     );
-    const hasLiveMediaInMonth = rawReels > 0 || rawStories > 0 || cm.countableDays > 0;
+    const carouselsUploaded =
+      carouselsCountByPage.get(page.id) ?? cm.carouselsPublishedInCycle;
+    const singlePostsUploaded =
+      singlePostsCountByPage.get(page.id) ?? cm.postsPublishedInCycle;
+    const feedPostsUploaded = carouselsUploaded + singlePostsUploaded;
+    const hasLiveMediaInMonth =
+      rawReels > 0 ||
+      feedPostsUploaded > 0 ||
+      rawStories > 0 ||
+      cm.countableDays > 0;
 
     // If this is an archived month (e.g. Jan 2025 - Oct 2026) with a locked snapshot
     // and no granular live rows in memory, serve the permanent locked monthly snapshot seamlessly.
@@ -311,6 +326,7 @@ export async function GET(request: Request) {
     }
 
     const daysComplete = useLockedAsPrimary ? locked!.days_complete : cm.daysComplete;
+    const daysPartial = useLockedAsPrimary ? locked!.days_partial : cm.daysPartial;
     const daysMissed = useLockedAsPrimary ? locked!.days_missed : cm.daysMissed;
     const daysIncomplete = useLockedAsPrimary ? locked!.days_incomplete : cm.daysIncomplete;
     const countableDays = useLockedAsPrimary
@@ -320,10 +336,51 @@ export async function GET(request: Request) {
       ? locked!.completion_pct
       : cm.completionPct;
 
-    const avgViewsPerReel =
-      totalViews !== null && reelsUploaded > 0
-        ? Math.round(totalViews / reelsUploaded)
+    // Real work-weighted execution % across countable days in this cycle
+    const pageCycleRecs = effectiveDailyRecords.filter(
+      (r) =>
+        r.page_id === page.id &&
+        r.date >= cycle.startDateKey &&
+        r.date <= cycle.endDateKey &&
+        r.status !== "incomplete"
+    );
+    const pageWorkDone = pageCycleRecs.reduce(
+      (s, r) =>
+        s +
+        Math.min(r.stories_count, r.story_min) +
+        Math.min(r.reels_count, r.reel_min),
+      0
+    );
+    const pageWorkTarget = pageCycleRecs.reduce(
+      (s, r) => s + r.story_min + r.reel_min,
+      0
+    );
+    const workRatePct =
+      pageWorkTarget > 0
+        ? Math.round((pageWorkDone / pageWorkTarget) * 1000) / 10
+        : completionPct;
+    const reelsSlaHitDays = pageCycleRecs.filter(
+      (r) => r.reels_count >= r.reel_min
+    ).length;
+    const reelsSlaPct =
+      pageCycleRecs.length > 0
+        ? Math.round((reelsSlaHitDays / pageCycleRecs.length) * 1000) / 10
         : null;
+
+    const totalPublished = reelsUploaded + feedPostsUploaded;
+    // Exact all-format average views per published item (Reels + Carousels + Posts)
+    const avgViewsPerItem =
+      totalViews !== null && totalPublished > 0
+        ? Math.round(totalViews / totalPublished)
+        : null;
+    // Exact Reel-only average (never inflated by Carousel or Photo Post views!)
+    const avgViewsPerReel =
+      cm.avgViewsPerReelOnly ??
+      (cm.cycleReelOnlyViews !== null && reelsUploaded > 0
+        ? Math.round(cm.cycleReelOnlyViews / reelsUploaded)
+        : useLockedAsPrimary && totalViews !== null && reelsUploaded > 0
+          ? Math.round(totalViews / reelsUploaded)
+          : null);
 
     const prevMonthViews =
       prevCm.cycleReelViews ?? prevLocked?.month_end_reel_views ?? null;
@@ -347,18 +404,22 @@ export async function GET(request: Request) {
       accountType: page.account_type,
       status: page.status,
       reelsUploaded,
-      carouselsUploaded: carouselsCountByPage.get(page.id) ?? cm.carouselsPublishedInCycle,
-      singlePostsUploaded: singlePostsCountByPage.get(page.id) ?? cm.postsPublishedInCycle,
-      feedPostsUploaded:
-        (carouselsCountByPage.get(page.id) ?? 0) +
-        (singlePostsCountByPage.get(page.id) ?? 0),
+      carouselsUploaded,
+      singlePostsUploaded,
+      feedPostsUploaded,
+      totalPublished,
       totalViews,
       reelOnlyViews: cm.cycleReelOnlyViews,
+      carouselViews: cm.cycleCarouselViews,
+      singlePostViews: cm.cycleSinglePostViews,
       feedPostViews: cm.cycleFeedPostViews,
       lockedMonthEndViews,
       lateViewsSinceClose,
       viewsGained,
+      avgViewsPerItem,
       avgViewsPerReel,
+      avgViewsPerCarousel: cm.avgViewsPerCarousel,
+      avgViewsPerSinglePost: cm.avgViewsPerSinglePost,
       followersStart,
       followersEnd,
       followersGained,
@@ -369,10 +430,15 @@ export async function GET(request: Request) {
           ? Math.round((storiesShared / elapsedDaysForAvg) * 10) / 10
           : null,
       daysComplete,
+      daysPartial,
       countableDays,
       daysMissed,
       daysIncomplete,
       completionPct,
+      workRatePct,
+      reelsSlaPct,
+      workDone: pageWorkDone,
+      workTarget: pageWorkTarget,
       monthlyViewsTarget: cm.monthlyViewsTarget,
       targetProgressPct:
         page.monthly_views_target && totalViews !== null
@@ -394,7 +460,7 @@ export async function GET(request: Request) {
   const medianViews =
     nonZeroViews.length > 0
       ? nonZeroViews[Math.floor(nonZeroViews.length / 2)]
-      : 250_000;
+      : 50_000;
 
   const rows = rawRows
     .map((r) => ({
@@ -402,14 +468,24 @@ export async function GET(request: Request) {
       classification: classifyPage({
         views: r.totalViews,
         completionPct: r.completionPct,
+        workRatePct: r.workRatePct,
+        totalPublished: r.totalPublished,
         medianViews,
       }),
     }))
     .sort((a, b) => (b.totalViews ?? -1) - (a.totalViews ?? -1));
 
-  // Fleet monthly summary
+  // Fleet monthly summary (all formats cleanly separated)
   let totalViewsSum = 0;
   let hasViews = false;
+  let reelOnlyViewsSum = 0;
+  let hasReelOnlyViews = false;
+  let carouselViewsSum = 0;
+  let hasCarouselViews = false;
+  let singlePostViewsSum = 0;
+  let hasSinglePostViews = false;
+  let feedPostViewsSum = 0;
+  let hasFeedPostViews = false;
   let lockedViewsSum = 0;
   let hasLockedViews = false;
   let viewsGainedSum = 0;
@@ -417,6 +493,8 @@ export async function GET(request: Request) {
   let followersGainedSum = 0;
   let hasFollowerGain = false;
   let followersStartSum = 0;
+  let totalFollowersCurrentSum = 0;
+  let hasCurrentFollowers = false;
   let reelsUploadedSum = 0;
   let carouselsUploadedSum = 0;
   let singlePostsUploadedSum = 0;
@@ -424,6 +502,8 @@ export async function GET(request: Request) {
   let storiesSharedSum = 0;
   let totalCompleteDays = 0;
   let totalCountableDays = 0;
+  let totalWorkDone = 0;
+  let totalWorkTarget = 0;
 
   for (const r of rows) {
     reelsUploadedSum += r.reelsUploaded;
@@ -433,9 +513,27 @@ export async function GET(request: Request) {
     storiesSharedSum += r.storiesShared;
     totalCompleteDays += r.daysComplete;
     totalCountableDays += r.countableDays;
+    totalWorkDone += r.workDone;
+    totalWorkTarget += r.workTarget;
     if (r.totalViews !== null) {
       totalViewsSum += r.totalViews;
       hasViews = true;
+    }
+    if (r.reelOnlyViews !== null) {
+      reelOnlyViewsSum += r.reelOnlyViews;
+      hasReelOnlyViews = true;
+    }
+    if (r.carouselViews !== null) {
+      carouselViewsSum += r.carouselViews;
+      hasCarouselViews = true;
+    }
+    if (r.singlePostViews !== null) {
+      singlePostViewsSum += r.singlePostViews;
+      hasSinglePostViews = true;
+    }
+    if (r.feedPostViews !== null) {
+      feedPostViewsSum += r.feedPostViews;
+      hasFeedPostViews = true;
     }
     if (r.lockedMonthEndViews !== null) {
       lockedViewsSum += r.lockedMonthEndViews;
@@ -445,12 +543,18 @@ export async function GET(request: Request) {
       viewsGainedSum += r.viewsGained;
       hasGained = true;
     }
+    if (r.followersEnd !== null) {
+      totalFollowersCurrentSum += r.followersEnd;
+      hasCurrentFollowers = true;
+    }
     if (r.followersGained !== null) {
       followersGainedSum += r.followersGained;
       hasFollowerGain = true;
       followersStartSum += r.followersStart ?? 0;
     }
   }
+
+  const totalPublishedSum = reelsUploadedSum + feedPostsUploadedSum;
 
   return NextResponse.json({
     cycle: {
@@ -473,13 +577,33 @@ export async function GET(request: Request) {
       carouselsUploaded: carouselsUploadedSum,
       singlePostsUploaded: singlePostsUploadedSum,
       feedPostsUploaded: feedPostsUploadedSum,
+      totalPublished: totalPublishedSum,
       totalViews: hasViews ? totalViewsSum : null,
+      reelOnlyViews: hasReelOnlyViews ? reelOnlyViewsSum : null,
+      carouselViews: hasCarouselViews ? carouselViewsSum : null,
+      singlePostViews: hasSinglePostViews ? singlePostViewsSum : null,
+      feedPostViews: hasFeedPostViews ? feedPostViewsSum : null,
       lockedMonthEndViews: hasLockedViews ? lockedViewsSum : null,
       viewsGained: hasGained ? viewsGainedSum : null,
-      avgViewsPerReel:
-        hasViews && reelsUploadedSum > 0
-          ? Math.round(totalViewsSum / reelsUploadedSum)
+      avgViewsPerItem:
+        hasViews && totalPublishedSum > 0
+          ? Math.round(totalViewsSum / totalPublishedSum)
           : null,
+      avgViewsPerReel:
+        hasReelOnlyViews && reelsUploadedSum > 0
+          ? Math.round(reelOnlyViewsSum / reelsUploadedSum)
+          : null,
+      avgViewsPerCarousel:
+        hasCarouselViews && carouselsUploadedSum > 0
+          ? Math.round(carouselViewsSum / carouselsUploadedSum)
+          : null,
+      avgViewsPerSinglePost:
+        hasSinglePostViews && singlePostsUploadedSum > 0
+          ? Math.round(singlePostViewsSum / singlePostsUploadedSum)
+          : null,
+      totalFollowersCurrent: hasCurrentFollowers
+        ? totalFollowersCurrentSum
+        : null,
       followersGained: hasFollowerGain ? followersGainedSum : null,
       followerGrowthPct:
         hasFollowerGain && followersStartSum > 0
@@ -489,6 +613,10 @@ export async function GET(request: Request) {
       fleetCompletionPct:
         totalCountableDays > 0
           ? Math.round((totalCompleteDays / totalCountableDays) * 1000) / 10
+          : null,
+      fleetWorkRatePct:
+        totalWorkTarget > 0
+          ? Math.round((totalWorkDone / totalWorkTarget) * 1000) / 10
           : null,
       tierCounts: {
         top: rows.filter((r) => r.classification === "top").length,

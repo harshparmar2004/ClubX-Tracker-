@@ -803,6 +803,33 @@ assert.equal(dec29Rec?.stories_count, 1, "Only pre-10:30 PM story counts; 10:31 
 assert.equal(dec29Rec?.reels_count, 1, "Only pre-10:30 PM reel counts; 10:35 PM reel rejected");
 assert.equal(dec29Rec?.status, "partial");
 
+// 21. Exact 3-way All-Format Views & Per-Format Average Isolation (Reels + Carousels + Photo Posts)
+const mixCycle = getCycleWindowForMonth(2026, 12, 1, "Asia/Kolkata", new Date("2026-12-31T12:00:00.000Z"));
+const mixResult = computeMonthlyReelViews({
+  reels: [
+    { id: "m_reel1", page_id: "p_mix", media_product_type: "REELS", media_type: "VIDEO", posted_at: "2026-12-10T10:00:00.000Z", permalink: null, caption: null, first_seen_at: "" },
+    { id: "m_reel2", page_id: "p_mix", media_product_type: "REELS", media_type: "VIDEO", posted_at: "2026-12-11T10:00:00.000Z", permalink: null, caption: null, first_seen_at: "" },
+    { id: "m_car1", page_id: "p_mix", media_product_type: "FEED", media_type: "CAROUSEL_ALBUM", posted_at: "2026-12-12T10:00:00.000Z", permalink: null, caption: null, first_seen_at: "" },
+    { id: "m_post1", page_id: "p_mix", media_product_type: "FEED", media_type: "IMAGE", posted_at: "2026-12-13T10:00:00.000Z", permalink: null, caption: null, first_seen_at: "" },
+  ],
+  snapshots: [
+    { id: 1, media_id: "m_reel1", captured_at: "2026-12-31T10:00:00.000Z", snapshot_bucket: null, views: 200, reach: 150, likes: 10, comments: 0, shares: 0, saved: 0 },
+    { id: 2, media_id: "m_reel2", captured_at: "2026-12-31T10:00:00.000Z", snapshot_bucket: null, views: 400, reach: 300, likes: 20, comments: 0, shares: 0, saved: 0 },
+    { id: 3, media_id: "m_car1", captured_at: "2026-12-31T10:00:00.000Z", snapshot_bucket: null, views: 45_000, reach: 36_000, likes: 50, comments: 1, shares: 2, saved: 0 },
+    { id: 4, media_id: "m_post1", captured_at: "2026-12-31T10:00:00.000Z", snapshot_bucket: null, views: 800, reach: 500, likes: 15, comments: 0, shares: 0, saved: 1 },
+  ],
+  cycle: mixCycle,
+});
+assert.equal(mixResult.cycleReelOnlyViews, 600, "Reel-only views = 200 + 400");
+assert.equal(mixResult.cycleCarouselViews, 45_000, "Carousel-only views = 45,000");
+assert.equal(mixResult.cycleSinglePostViews, 800, "Single photo post views = 800");
+assert.equal(mixResult.cycleFeedPostViews, 45_800, "Feed post views = Carousel + Photo Post");
+assert.equal(mixResult.cycleReelViews, 46_400, "Total views = Reels + Carousels + Posts");
+assert.equal(mixResult.avgViewsPerReelOnly, 300, "True Reel-only avg (300) NOT distorted by 45k Carousel");
+assert.equal(mixResult.avgViewsPerCarousel, 45_000, "Exact Carousel avg");
+assert.equal(mixResult.avgViewsPerSinglePost, 800, "Exact Photo Post avg");
+assert.equal(mixResult.avgViewsPerReel, 11_600, "All-format item avg = 46,400 / 4");
+
 verifyMemoryCache().then(() => {
   console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10:00-10:30 PM auto-refresh & 10:30 PM hard deadline rejection, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, SQL migrations + RLS + Render blueprint checks, server TTL/singleflight cache, unified daily resolver, NULL preservation).");
 });

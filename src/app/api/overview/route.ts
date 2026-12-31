@@ -668,12 +668,15 @@ export async function GET() {
       totalPostsMonth,
       monthlyReelViews: overallMonthlyViews.cycleReelViews,
       monthlyReelOnlyViews: overallMonthlyViews.cycleReelOnlyViews,
+      monthlyCarouselViews: overallMonthlyViews.cycleCarouselViews,
+      monthlySinglePostViews: overallMonthlyViews.cycleSinglePostViews,
       monthlyFeedPostViews: overallMonthlyViews.cycleFeedPostViews,
       monthlyViewsGained: overallMonthlyViews.cycleViewsGained,
       avgViewsPerReel:
-        overallMonthlyViews.cycleReelViews !== null && totalReelsMonth > 0
-          ? Math.round(overallMonthlyViews.cycleReelViews / totalReelsMonth)
-          : null,
+        overallMonthlyViews.avgViewsPerReelOnly ??
+        (overallMonthlyViews.cycleReelOnlyViews !== null && totalReelsMonth > 0
+          ? Math.round(overallMonthlyViews.cycleReelOnlyViews / totalReelsMonth)
+          : null),
       avgViewsPerItem:
         overallMonthlyViews.cycleReelViews !== null && totalContentMonth > 0
           ? Math.round(overallMonthlyViews.cycleReelViews / totalContentMonth)
