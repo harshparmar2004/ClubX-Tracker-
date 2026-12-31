@@ -60,6 +60,8 @@ interface OverviewData {
     pagesPartialToday: number;
     pagesMissedToday: number;
     pagesIncompleteToday: number;
+    pagesActiveToday?: number;
+    todayWorkPct?: number;
     totalStoriesToday: number;
     totalStoriesTargetToday: number;
     totalReelsToday: number;
@@ -73,10 +75,13 @@ interface OverviewData {
     monthlyFeedPostViews?: number | null;
     monthlyViewsGained: number | null;
     avgViewsPerReel: number | null;
+    avgViewsPerItem?: number | null;
     viewsMomPct: number | null;
+    totalFollowersCurrent?: number | null;
     followersGainedMonth: number | null;
     followerGrowthPct: number | null;
     cycleComplianceRate: number | null;
+    cycleWorkPct?: number | null;
     activeAlertsCount: number;
   };
   cycleCompliance: {
@@ -638,37 +643,65 @@ export default function OverviewPage() {
           label="Followers Gained"
           value={
             summary.followersGainedMonth !== null
-              ? `+${formatCompact(summary.followersGainedMonth)}`
+              ? `${summary.followersGainedMonth > 0 ? "+" : ""}${formatCompact(summary.followersGainedMonth)}`
               : "—"
           }
           badge={
-            summary.followerGrowthPct !== null
-              ? `+${summary.followerGrowthPct}%`
-              : undefined
+            summary.totalFollowersCurrent !== null &&
+            summary.totalFollowersCurrent !== undefined
+              ? `${formatNumber(summary.totalFollowersCurrent)} total`
+              : summary.followerGrowthPct !== null
+                ? `${summary.followerGrowthPct > 0 ? "+" : ""}${summary.followerGrowthPct}%`
+                : undefined
           }
-          subtext={`Net growth in ${cycle.label}`}
-          tone="success"
+          subtext={
+            summary.followerGrowthPct !== null && summary.followerGrowthPct !== 0
+              ? `${summary.followerGrowthPct > 0 ? "+" : ""}${summary.followerGrowthPct}% net in ${cycle.label} · ${summary.totalPages} pages`
+              : `Net growth in ${cycle.label} · ${formatNumber(summary.totalFollowersCurrent ?? 0)} followers`
+          }
+          tone={
+            (summary.followersGainedMonth ?? 0) < 0 ? "warning" : "success"
+          }
           icon={<UserPlus className="h-3.5 w-3.5" />}
         />
         <MetricCard
           label="Cycle Compliance"
-          value={formatPct(summary.cycleComplianceRate)}
-          subtext={`${cycleCompliance.complete}/${cycleCompliance.countable} countable page-days`}
+          value={formatPct(summary.cycleWorkPct ?? summary.cycleComplianceRate)}
+          badge={
+            execution?.cycle.reelsHitRatePct !== null &&
+            execution?.cycle.reelsHitRatePct !== undefined
+              ? `Reels ${execution.cycle.reelsHitRatePct}%`
+              : undefined
+          }
+          subtext={`${cycleCompliance.complete} full · ${cycleCompliance.partial} partial · ${cycleCompliance.missed} missed (${cycleCompliance.countable}d)`}
           tone="accent"
           icon={<CheckCircle2 className="h-3.5 w-3.5" />}
         />
         <MetricCard
           label="Today's Readiness"
-          value={`${summary.pagesCompleteToday}/${summary.totalPages}`}
-          badge={`${todayCompletePct}%`}
-          subtext={`${summary.totalStoriesToday} Stories · ${summary.totalReelsToday} Reels${(summary.totalPostsToday ?? 0) > 0 ? ` · ${summary.totalPostsToday} Posts` : ""} live`}
-          tone={todayCompletePct >= 75 ? "success" : "warning"}
+          value={
+            summary.todayWorkPct !== undefined
+              ? `${summary.todayWorkPct}%`
+              : `${summary.pagesCompleteToday}/${summary.totalPages}`
+          }
+          badge={`${summary.pagesActiveToday ?? summary.pagesCompleteToday + summary.pagesPartialToday}/${summary.totalPages} active`}
+          subtext={`${summary.totalStoriesToday}/${summary.totalStoriesTargetToday} Stories · ${summary.totalReelsToday}/${summary.totalReelsTargetToday} Reels${(summary.totalPostsToday ?? 0) > 0 ? ` · +${summary.totalPostsToday} Posts` : ""}`}
+          tone={
+            (summary.todayWorkPct ?? todayCompletePct) >= 75
+              ? "success"
+              : "warning"
+          }
           icon={<Images className="h-3.5 w-3.5" />}
         />
         <MetricCard
           label="Monthly Content"
           value={`${formatNumber(summary.totalReelsMonth)} Reels`}
-          subtext={`${formatNumber(summary.totalStoriesMonth)} Stories${(summary.totalPostsMonth ?? 0) > 0 ? ` · ${formatNumber(summary.totalPostsMonth)} Carousels & Posts` : ""} · ${formatCompact(summary.avgViewsPerReel)}/item`}
+          badge={
+            (summary.totalPostsMonth ?? 0) > 0
+              ? `+${formatNumber(summary.totalPostsMonth ?? 0)} Posts`
+              : undefined
+          }
+          subtext={`${formatNumber(summary.totalStoriesMonth)} Stories · ${formatNumber(summary.totalReelsMonth + (summary.totalPostsMonth ?? 0))} total · ${formatCompact(summary.avgViewsPerItem ?? summary.avgViewsPerReel)}/item`}
           tone="default"
           icon={<Film className="h-3.5 w-3.5" />}
         />

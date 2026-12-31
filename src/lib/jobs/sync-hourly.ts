@@ -128,34 +128,33 @@ export async function syncSinglePage(
   }
 
   try {
-    // 0. Capture follower snapshot (at most once every 12h; skipped on rapid daily_live checks)
-    if (!isDailyLive) {
-      try {
-        const existingFollowerSnaps = await listFollowerSnapshots(SYSTEM_CTX, {
-          pageId: page.id,
+    // 0. Capture live follower snapshot (at most once every 6h across both daily_live & full syncs)
+    //    so Followers Gained and Total Followers stay continuously accurate with minimal API cost (1 call/6h/page)
+    try {
+      const existingFollowerSnaps = await listFollowerSnapshots(SYSTEM_CTX, {
+        pageId: page.id,
+      });
+      const lastFollowerSnap =
+        existingFollowerSnaps[existingFollowerSnaps.length - 1];
+      const sixHoursMs = 6 * 3_600_000;
+      const shouldSnapFollowers =
+        options?.forceAllSnapshots ||
+        !lastFollowerSnap ||
+        Date.now() - new Date(lastFollowerSnap.captured_at).getTime() >=
+          sixHoursMs;
+      if (shouldSnapFollowers) {
+        const me = await fetchAndValidateAccount(accessToken, {
+          preferredIgUserId: page.ig_user_id ?? undefined,
         });
-        const lastFollowerSnap =
-          existingFollowerSnaps[existingFollowerSnaps.length - 1];
-        const twelveHoursMs = 12 * 3_600_000;
-        const shouldSnapFollowers =
-          options?.forceAllSnapshots ||
-          !lastFollowerSnap ||
-          Date.now() - new Date(lastFollowerSnap.captured_at).getTime() >=
-            twelveHoursMs;
-        if (shouldSnapFollowers) {
-          const me = await fetchAndValidateAccount(accessToken, {
-            preferredIgUserId: page.ig_user_id ?? undefined,
+        if (me.followers_count !== null) {
+          await insertFollowerSnapshot(SYSTEM_CTX, {
+            page_id: page.id,
+            followers_count: me.followers_count,
           });
-          if (me.followers_count !== null) {
-            await insertFollowerSnapshot(SYSTEM_CTX, {
-              page_id: page.id,
-              followers_count: me.followers_count,
-            });
-          }
         }
-      } catch {
-        // Non-fatal: continue syncing stories, media, and reel insights
       }
+    } catch {
+      // Non-fatal: continue syncing stories, media, and reel insights
     }
 
     // 1 & 2. Fetch live stories + media in parallel to cut per-page latency in half

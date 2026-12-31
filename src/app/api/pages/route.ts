@@ -297,6 +297,12 @@ export async function GET(request: Request) {
               (currSummary.completionPct - prevSummary.completionPct) * 10
             ) / 10
           : null;
+      const wowWorkDeltaPct =
+        currSummary.avgWorkPct !== null && prevSummary.avgWorkPct !== null
+          ? Math.round(
+              (currSummary.avgWorkPct - prevSummary.avgWorkPct) * 10
+            ) / 10
+          : null;
 
       return {
         ...page,
@@ -317,6 +323,8 @@ export async function GET(request: Request) {
           ...currSummary,
           prevCompletionPct: prevSummary.completionPct,
           wowDeltaPct,
+          prevAvgWorkPct: prevSummary.avgWorkPct,
+          wowWorkDeltaPct,
         },
         cycle: cycleMetrics,
       };

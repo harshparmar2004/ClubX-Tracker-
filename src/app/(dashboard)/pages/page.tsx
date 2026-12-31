@@ -100,6 +100,8 @@ interface PageRow extends PageSafe {
     prevCompletionPct: number | null;
     wowDeltaPct: number | null;
     avgWorkPct: number | null;
+    prevAvgWorkPct?: number | null;
+    wowWorkDeltaPct?: number | null;
     totalStories: number;
     totalStoriesTarget: number;
     totalReels: number;
@@ -443,13 +445,18 @@ export default function WeeklyTrackingPage() {
   // Scoped fleet rollups + per-day column totals for <tfoot>
   const fleet7d = useMemo(() => {
     let complete = 0;
+    let partial = 0;
+    let missed = 0;
     let countable = 0;
-    let prevPctSum = 0;
-    let prevPctCount = 0;
+    let prevWorkSum = 0;
+    let prevWorkCount = 0;
     let stories = 0;
     let storiesTarget = 0;
     let reels = 0;
     let reelsTarget = 0;
+    let posts = 0;
+    let workDoneTotal = 0;
+    let workTargetTotal = 0;
     let pagesAbove80 = 0;
     let monthlyViewsSum = 0;
     let hasMonthlyViews = false;
@@ -460,26 +467,38 @@ export default function WeeklyTrackingPage() {
     const perDay = last7Dates.map((date) => ({
       date,
       complete: 0,
+      partial: 0,
+      active: 0,
       countable: 0,
       stories: 0,
       reels: 0,
+      posts: 0,
+      workDone: 0,
+      workTarget: 0,
     }));
 
     for (const p of filtered) {
       const s7 = p.last7Summary;
       if (s7) {
         complete += s7.daysComplete;
+        partial += s7.daysPartial;
+        missed += s7.daysMissed;
         countable += s7.countableDays;
         stories += s7.totalStories;
         storiesTarget += s7.totalStoriesTarget;
         reels += s7.totalReels;
         reelsTarget += s7.totalReelsTarget;
-        if (s7.completionPct !== null && s7.completionPct >= 80) {
+        posts += s7.totalPosts ?? 0;
+        const pageScore = s7.avgWorkPct ?? s7.completionPct ?? -1;
+        if (pageScore >= 80) {
           pagesAbove80++;
         }
-        if (s7.prevCompletionPct !== null) {
-          prevPctSum += s7.prevCompletionPct;
-          prevPctCount++;
+        if (
+          s7.prevAvgWorkPct !== null &&
+          s7.prevAvgWorkPct !== undefined
+        ) {
+          prevWorkSum += s7.prevAvgWorkPct;
+          prevWorkCount++;
         }
       }
       if (
@@ -503,26 +522,50 @@ export default function WeeklyTrackingPage() {
         if (!perDay[idx]) return;
         perDay[idx].stories += d.stories_count;
         perDay[idx].reels += d.reels_count;
+        perDay[idx].posts += d.posts_count ?? 0;
         if (d.status !== "incomplete") {
           perDay[idx].countable++;
-          if (d.status === "complete") perDay[idx].complete++;
+          const done =
+            Math.min(d.stories_count, d.story_min) +
+            Math.min(d.reels_count, d.reel_min);
+          const target = d.story_min + d.reel_min;
+          perDay[idx].workDone += done;
+          perDay[idx].workTarget += target;
+          workDoneTotal += done;
+          workTargetTotal += target;
+          if (d.status === "complete") {
+            perDay[idx].complete++;
+            perDay[idx].active++;
+          } else if (d.status === "partial") {
+            perDay[idx].partial++;
+            perDay[idx].active++;
+          }
         }
       });
     }
 
     const rate7d =
       countable > 0 ? Math.round((complete / countable) * 1000) / 10 : null;
-    const prevAvgRate =
-      prevPctCount > 0 ? Math.round((prevPctSum / prevPctCount) * 10) / 10 : null;
+    const workRate7d =
+      workTargetTotal > 0
+        ? Math.round((workDoneTotal / workTargetTotal) * 1000) / 10
+        : null;
+    const prevAvgWork =
+      prevWorkCount > 0
+        ? Math.round((prevWorkSum / prevWorkCount) * 10) / 10
+        : null;
     const wowDelta =
-      rate7d !== null && prevAvgRate !== null
-        ? Math.round((rate7d - prevAvgRate) * 10) / 10
+      workRate7d !== null && prevAvgWork !== null
+        ? Math.round((workRate7d - prevAvgWork) * 10) / 10
         : null;
 
     return {
       rate7d,
+      workRate7d,
       wowDelta,
       complete,
+      partial,
+      missed,
       countable,
       pagesAbove80,
       stories,
@@ -532,6 +575,7 @@ export default function WeeklyTrackingPage() {
       reels,
       reelsTarget,
       reelsPct: reelsTarget > 0 ? Math.round((reels / reelsTarget) * 100) : 0,
+      posts,
       monthlyViews: hasMonthlyViews ? monthlyViewsSum : null,
       monthlyReels: monthlyReelsSum,
       gainedViews: hasGained ? gainedSum : null,
@@ -798,14 +842,14 @@ export default function WeeklyTrackingPage() {
       {/* 2. Compact 5-Card Weekly Fleet KPI Strip */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
         <MetricCard
-          label="Weekly Compliance"
-          value={formatPct(fleet7d.rate7d)}
+          label="Weekly Execution"
+          value={formatPct(fleet7d.workRate7d ?? fleet7d.rate7d)}
           badge={
-            fleet7d.wowDelta !== null
-              ? `${fleet7d.wowDelta >= 0 ? "+" : ""}${fleet7d.wowDelta}%`
+            fleet7d.wowDelta !== null && fleet7d.wowDelta !== 0
+              ? `${fleet7d.wowDelta > 0 ? "+" : ""}${fleet7d.wowDelta}%`
               : undefined
           }
-          subtext={`${fleet7d.complete}/${fleet7d.countable} countable page-days`}
+          subtext={`${fleet7d.complete} full · ${fleet7d.partial} partial · ${fleet7d.missed} missed (${fleet7d.countable}d)`}
           tone="accent"
           icon={<CheckCircle2 className="h-3.5 w-3.5" />}
         />
@@ -1335,28 +1379,42 @@ export default function WeeklyTrackingPage() {
                       {/* Weekly Score + WoW Delta */}
                       <td className="border-r border-border px-3 py-3 text-right tabular-nums">
                         <div className="flex items-center justify-end gap-1">
-                          <span className="font-display text-[13px] font-bold tabular-nums text-fg">
-                            {formatPct(s7?.completionPct)}
+                          <span
+                            className={`font-display text-[13px] font-bold tabular-nums ${
+                              (s7?.avgWorkPct ?? 0) >= 80
+                                ? "text-success"
+                                : (s7?.avgWorkPct ?? 0) > 0
+                                  ? "text-warning"
+                                  : "text-danger"
+                            }`}
+                          >
+                            {s7?.avgWorkPct !== null &&
+                            s7?.avgWorkPct !== undefined
+                              ? `${s7.avgWorkPct}%`
+                              : formatPct(s7?.completionPct)}
                           </span>
-                          {s7?.wowDeltaPct !== null &&
-                            s7?.wowDeltaPct !== undefined &&
-                            s7.wowDeltaPct !== 0 && (
+                          {s7?.wowWorkDeltaPct !== null &&
+                            s7?.wowWorkDeltaPct !== undefined &&
+                            s7.wowWorkDeltaPct !== 0 && (
                               <span
-                                title={`vs prior 7 days (${formatPct(s7.prevCompletionPct)})`}
+                                title={`vs prior 7 days (${s7.prevAvgWorkPct ?? 0}%)`}
                                 className={`inline-flex items-center text-[10px] font-semibold tabular-nums ${
-                                  s7.wowDeltaPct > 0
+                                  s7.wowWorkDeltaPct > 0
                                     ? "text-success"
                                     : "text-danger"
                                 }`}
                               >
-                                {s7.wowDeltaPct > 0 ? "↑" : "↓"}
-                                {Math.abs(Math.round(s7.wowDeltaPct))}%
+                                {s7.wowWorkDeltaPct > 0 ? "↑" : "↓"}
+                                {Math.abs(Math.round(s7.wowWorkDeltaPct))}%
                               </span>
                             )}
                         </div>
                         <div className="mt-1 text-[10px] leading-tight tabular-nums text-fg-muted">
                           <div>
-                            {s7?.daysComplete ?? 0}/{s7?.countableDays ?? 0} days met
+                            {s7?.daysComplete ?? 0}/{s7?.countableDays ?? 0} full
+                            {(s7?.daysPartial ?? 0) > 0
+                              ? ` · ${s7?.daysPartial} partial`
+                              : ""}
                           </div>
                           <div className="whitespace-nowrap">
                             {s7?.totalStories ?? 0} Stories · {s7?.totalReels ?? 0} Reels
@@ -1410,30 +1468,50 @@ export default function WeeklyTrackingPage() {
                     Fleet Daily Rate ({filtered.length})
                   </td>
                   {fleet7d.perDay.map((d, idx) => {
-                    const dayRate =
-                      d.countable > 0
-                        ? Math.round((d.complete / d.countable) * 100)
+                    const dayWorkPct =
+                      d.workTarget > 0
+                        ? Math.round((d.workDone / d.workTarget) * 100)
                         : null;
                     const isLastDay = idx === fleet7d.perDay.length - 1;
+                    const pctColor =
+                      dayWorkPct === null
+                        ? "text-fg-subtle"
+                        : dayWorkPct >= 80
+                          ? "text-success"
+                          : dayWorkPct > 0
+                            ? "text-warning"
+                            : "text-danger";
                     return (
                       <td
                         key={d.date}
+                        title={`${d.date}: ${d.workDone}/${d.workTarget} tasks done (${dayWorkPct ?? 0}%) · ${d.complete} full, ${d.partial} partial, ${d.countable - d.active} missed · ${d.stories} Stories, ${d.reels} Reels${d.posts > 0 ? `, +${d.posts} Posts` : ""}`}
                         className={`px-1.5 py-2.5 text-center tabular-nums ${
                           isLastDay ? "border-r border-border" : ""
                         }`}
                       >
-                        <div className="text-[11.5px] font-bold text-fg">
-                          {dayRate !== null ? `${dayRate}%` : "—"}
+                        <div className={`text-[11.5px] font-bold ${pctColor}`}>
+                          {dayWorkPct !== null ? `${dayWorkPct}%` : "—"}
                         </div>
-                        <div className="text-[9.5px] font-medium text-fg-muted">
-                          {d.complete}/{d.countable} pages
+                        <div className="text-[9.5px] font-medium text-fg-muted whitespace-nowrap">
+                          {d.stories}S · {d.reels}R
+                        </div>
+                        <div className="text-[9px] font-normal text-fg-subtle whitespace-nowrap">
+                          {d.active}/{d.countable} active
                         </div>
                       </td>
                     );
                   })}
                   <td className="border-r border-border px-3 py-2.5 text-right tabular-nums">
-                    <div className="text-[12px] font-bold text-fg">
-                      {formatPct(fleet7d.rate7d)}
+                    <div
+                      className={`text-[12px] font-bold ${
+                        (fleet7d.workRate7d ?? 0) >= 80
+                          ? "text-success"
+                          : (fleet7d.workRate7d ?? 0) > 0
+                            ? "text-warning"
+                            : "text-danger"
+                      }`}
+                    >
+                      {formatPct(fleet7d.workRate7d ?? fleet7d.rate7d)}
                     </div>
                     <div className="text-[9.5px] font-medium text-fg-muted whitespace-nowrap">
                       {formatNumber(fleet7d.stories)} Stories · {formatNumber(fleet7d.reels)} Reels
@@ -1488,25 +1566,29 @@ export default function WeeklyTrackingPage() {
                     <div className="text-right shrink-0">
                       <div className="flex items-center justify-end gap-1">
                         <span className="font-display text-sm font-bold tabular-nums text-primary-light">
-                          {formatPct(s7?.completionPct)}
+                          {s7?.avgWorkPct !== null &&
+                          s7?.avgWorkPct !== undefined
+                            ? `${s7.avgWorkPct}%`
+                            : formatPct(s7?.completionPct)}
                         </span>
-                        {s7?.wowDeltaPct !== null &&
-                          s7?.wowDeltaPct !== undefined &&
-                          s7.wowDeltaPct !== 0 && (
+                        {s7?.wowWorkDeltaPct !== null &&
+                          s7?.wowWorkDeltaPct !== undefined &&
+                          s7.wowWorkDeltaPct !== 0 && (
                             <span
                               className={`text-[10px] font-bold tabular-nums ${
-                                s7.wowDeltaPct > 0
+                                s7.wowWorkDeltaPct > 0
                                   ? "text-success"
                                   : "text-danger"
                               }`}
                             >
-                              {s7.wowDeltaPct > 0 ? "↑" : "↓"}
-                              {Math.abs(Math.round(s7.wowDeltaPct))}%
+                              {s7.wowWorkDeltaPct > 0 ? "↑" : "↓"}
+                              {Math.abs(Math.round(s7.wowWorkDeltaPct))}%
                             </span>
                           )}
                       </div>
                       <div className="text-[10px] font-medium tabular-nums text-fg-subtle">
-                        {s7?.daysComplete ?? 0}/{s7?.countableDays ?? 0}d met
+                        {s7?.daysComplete ?? 0}/{s7?.countableDays ?? 0}d full ·{" "}
+                        {s7?.daysPartial ?? 0} partial
                       </div>
                     </div>
                   </div>

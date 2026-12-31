@@ -303,8 +303,14 @@ export async function GET() {
 
   let followersGainedSum = 0;
   let followersStartSum = 0;
+  let totalFollowersCurrentSum = 0;
   let hasFollowerGain = false;
+  let hasCurrentFollowers = false;
   for (const p of pageSummaries) {
+    if (p.followersEnd !== null) {
+      totalFollowersCurrentSum += p.followersEnd;
+      hasCurrentFollowers = true;
+    }
     if (p.followersGained !== null) {
       followersGainedSum += p.followersGained;
       followersStartSum += p.followersStart ?? 0;
@@ -359,6 +365,21 @@ export async function GET() {
     0
   );
   const cycleRecCount = countableCycleRecords.length;
+  const cycleWorkDoneSum = countableCycleRecords.reduce(
+    (s, r) =>
+      s +
+      Math.min(r.stories_count, r.story_min) +
+      Math.min(r.reels_count, r.reel_min),
+    0
+  );
+  const cycleWorkTargetSum = countableCycleRecords.reduce(
+    (s, r) => s + r.story_min + r.reel_min,
+    0
+  );
+  const cycleWorkPct =
+    cycleWorkTargetSum > 0
+      ? Math.round((cycleWorkDoneSum / cycleWorkTargetSum) * 1000) / 10
+      : null;
   const pagesAbove80Cycle = pageSummaries.filter(
     (p) => p.completionPct !== null && p.completionPct >= 80
   ).length;
@@ -372,6 +393,22 @@ export async function GET() {
     todayCountable > 0
       ? Math.round((pagesCompleteToday / todayCountable) * 1000) / 10
       : null;
+  const todayWorkDoneSum = todayCountablePages.reduce(
+    (s, p) =>
+      s +
+      Math.min(p.todayStories, p.storyMin) +
+      Math.min(p.todayReels, p.reelMin),
+    0
+  );
+  const todayWorkTargetSum = todayCountablePages.reduce(
+    (s, p) => s + p.storyMin + p.reelMin,
+    0
+  );
+  const todayWorkPct =
+    todayWorkTargetSum > 0
+      ? Math.round((todayWorkDoneSum / todayWorkTargetSum) * 1000) / 10
+      : 0;
+  const pagesActiveToday = pagesCompleteToday + pagesPartialToday;
   const todayStoriesHitPages = todayCountablePages.filter(
     (p) => p.todayStories >= p.storyMin
   ).length;
@@ -596,6 +633,9 @@ export async function GET() {
     else healthyTokens++;
   }
 
+  const totalPostsMonth = pageSummaries.reduce((sum, r) => sum + r.postsMonth, 0);
+  const totalContentMonth = totalReelsMonth + totalPostsMonth;
+
   return NextResponse.json({
     todayKey,
     timezone: config.timezone,
@@ -616,6 +656,8 @@ export async function GET() {
       pagesPartialToday,
       pagesMissedToday,
       pagesIncompleteToday,
+      pagesActiveToday,
+      todayWorkPct,
       totalStoriesToday,
       totalStoriesTargetToday,
       totalReelsToday,
@@ -623,7 +665,7 @@ export async function GET() {
       totalPostsToday: pageSummaries.reduce((sum, r) => sum + r.todayPosts, 0),
       totalStoriesMonth,
       totalReelsMonth,
-      totalPostsMonth: pageSummaries.reduce((sum, r) => sum + r.postsMonth, 0),
+      totalPostsMonth,
       monthlyReelViews: overallMonthlyViews.cycleReelViews,
       monthlyReelOnlyViews: overallMonthlyViews.cycleReelOnlyViews,
       monthlyFeedPostViews: overallMonthlyViews.cycleFeedPostViews,
@@ -632,10 +674,16 @@ export async function GET() {
         overallMonthlyViews.cycleReelViews !== null && totalReelsMonth > 0
           ? Math.round(overallMonthlyViews.cycleReelViews / totalReelsMonth)
           : null,
+      avgViewsPerItem:
+        overallMonthlyViews.cycleReelViews !== null && totalContentMonth > 0
+          ? Math.round(overallMonthlyViews.cycleReelViews / totalContentMonth)
+          : null,
       viewsMomPct,
+      totalFollowersCurrent: hasCurrentFollowers ? totalFollowersCurrentSum : null,
       followersGainedMonth: hasFollowerGain ? followersGainedSum : null,
       followerGrowthPct,
       cycleComplianceRate,
+      cycleWorkPct,
       activeAlertsCount: activeAlerts.length,
     },
     cycleCompliance: {
