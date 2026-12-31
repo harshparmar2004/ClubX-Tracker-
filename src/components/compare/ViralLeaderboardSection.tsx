@@ -1,12 +1,14 @@
 "use client";
 
 import {
+  Bookmark,
+  Check,
+  Copy,
   ExternalLink,
   Flame,
   Heart,
   MessageCircle,
   Share2,
-  Bookmark,
   Trophy,
 } from "lucide-react";
 import Link from "next/link";
@@ -113,6 +115,15 @@ export function ViralLeaderboardSection({
   const [formatFilter, setFormatFilter] = useState<FormatFilter>("all");
   const [cityFilter, setCityFilter] = useState<string>("");
   const [sortBy, setSortBy] = useState<ViralSortKey>("views");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopyUrl = (id: string, url: string) => {
+    navigator.clipboard?.writeText(url).catch(() => {});
+    setCopiedId(id);
+    setTimeout(() => {
+      setCopiedId((prev) => (prev === id ? null : prev));
+    }, 1500);
+  };
 
   const cities = useMemo(() => {
     return Array.from(new Set(items.map((i) => i.cityName))).sort();
@@ -314,15 +325,15 @@ export function ViralLeaderboardSection({
         <div className="overflow-x-auto">
           <table className="w-full min-w-[980px] table-fixed border-collapse text-left text-xs">
             <colgroup>
-              <col className="w-[6%]" />
-              <col className="w-[16%]" />
-              <col className="w-[10%]" />
-              <col className="w-[20%]" />
+              <col className="w-[5%]" />
+              <col className="w-[15%]" />
+              <col className="w-[9%]" />
+              <col className="w-[24%]" />
               <col className="w-[11%]" />
               <col className="w-[10%]" />
               <col className="w-[8%]" />
               <col className="w-[9%]" />
-              <col className="w-[10%]" />
+              <col className="w-[9%]" />
             </colgroup>
             <thead className="bg-surface-2">
               <tr className="border-b border-border text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
@@ -336,7 +347,7 @@ export function ViralLeaderboardSection({
                   Format
                 </th>
                 <th className="border-r border-border px-3 py-2.5">
-                  Date &amp; Content
+                  Date &amp; Live Post URL
                 </th>
                 <th className="border-r border-border px-3 py-2.5 text-right">
                   Views
@@ -406,19 +417,49 @@ export function ViralLeaderboardSection({
                       </span>
                     </td>
 
-                    {/* Date & Caption */}
+                    {/* Date, Caption & Live Post URL */}
                     <td className="border-r border-border px-3 py-2.5">
-                      <div className="font-semibold tabular-nums text-fg">
-                        {formatDateShort(item.postedDateKey)}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-semibold tabular-nums text-fg">
+                          {formatDateShort(item.postedDateKey)}
+                        </span>
                       </div>
-                      <div
-                        className="mt-0.5 truncate text-[10.5px] text-fg-muted"
-                        title={item.caption || shortCode || ""}
-                      >
-                        {item.caption
-                          ? item.caption.replace(/\s+/g, " ").trim()
-                          : shortCode || "Instagram post"}
-                      </div>
+                      {item.caption && (
+                        <div
+                          className="mt-0.5 truncate text-[10.5px] text-fg-muted"
+                          title={item.caption}
+                        >
+                          {item.caption.replace(/\s+/g, " ").trim()}
+                        </div>
+                      )}
+                      {item.permalink && (
+                        <div className="mt-1 flex items-center gap-1 min-w-0">
+                          <a
+                            href={item.permalink}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={item.permalink}
+                            className="inline-flex min-w-0 items-center gap-1 truncate rounded border border-primary-border bg-primary-soft px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary-light transition-colors hover:bg-surface-3 hover:text-fg"
+                          >
+                            <span className="truncate">
+                              {item.permalink.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}
+                            </span>
+                            <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyUrl(item.id, item.permalink!)}
+                            title="Copy live Instagram post URL"
+                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border bg-surface-2 text-fg-muted transition-colors hover:bg-surface-3 hover:text-fg"
+                          >
+                            {copiedId === item.id ? (
+                              <Check className="h-2.5 w-2.5 text-success" />
+                            ) : (
+                              <Copy className="h-2.5 w-2.5" />
+                            )}
+                          </button>
+                        </div>
+                      )}
                     </td>
 
                     {/* Views */}
