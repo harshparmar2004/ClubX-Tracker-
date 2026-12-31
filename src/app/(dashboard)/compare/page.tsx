@@ -38,6 +38,10 @@ import {
   YAxis,
 } from "recharts";
 import { PageHeaderBar } from "@/components/layout/PageTopBar";
+import {
+  ViralLeaderboardSection,
+  type ViralContentItem,
+} from "@/components/compare/ViralLeaderboardSection";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
 import { DailyStatusChip, PageStatusChip } from "@/components/ui/StatusChip";
@@ -115,7 +119,13 @@ interface CompareRow {
   carouselsCount: number;
   singlePostsCount: number;
   postsCount: number;
+  totalPublished?: number;
   totalViews: number | null;
+  reelOnlyViews?: number | null;
+  carouselViews?: number | null;
+  singlePostViews?: number | null;
+  feedPostViews?: number | null;
+  avgViewsPerItem?: number | null;
   avgViewsPerReel: number | null;
   totalReach: number | null;
   totalLikes: number | null;
@@ -188,9 +198,15 @@ interface CompareApiResponse {
     totalReels: number;
     totalPosts: number;
     totalViews: number | null;
+    totalReelViews?: number | null;
+    totalCarouselViews?: number | null;
+    totalSinglePostViews?: number | null;
   };
   rows: CompareRow[];
   handlerRows: CompareRow[];
+  viralPeriod?: ViralContentItem[];
+  viralOverall?: ViralContentItem[];
+  allTimeTotalViews?: number;
 }
 
 const MONTHS = [
@@ -411,6 +427,9 @@ export default function ComparePagesPage() {
     }
     let viewsSum = 0;
     let hasViews = false;
+    let reelViewsSum = 0;
+    let carouselViewsSum = 0;
+    let singlePostViewsSum = 0;
     let reachSum = 0;
     let hasReach = false;
     let totalStories = 0;
@@ -429,6 +448,9 @@ export default function ComparePagesPage() {
         viewsSum += r.totalViews;
         hasViews = true;
       }
+      reelViewsSum += r.reelOnlyViews ?? 0;
+      carouselViewsSum += r.carouselViews ?? 0;
+      singlePostViewsSum += r.singlePostViews ?? 0;
       if (r.totalReach !== null) {
         reachSum += r.totalReach;
         hasReach = true;
@@ -449,11 +471,22 @@ export default function ComparePagesPage() {
       scoreSum += r.compositeScore;
     }
 
+    const totalPublished = totalReels + totalPosts;
+    const avgViewsPerItem =
+      hasViews && totalPublished > 0
+        ? Math.round(viewsSum / totalPublished)
+        : null;
     const avgViewsPerReel =
-      hasViews && totalReels > 0 ? Math.round(viewsSum / totalReels) : null;
+      hasViews && totalReels > 0
+        ? Math.round((reelViewsSum || viewsSum) / totalReels)
+        : null;
 
     return {
       totalViews: hasViews ? viewsSum : null,
+      reelViews: reelViewsSum,
+      carouselViews: carouselViewsSum,
+      singlePostViews: singlePostViewsSum,
+      avgViewsPerItem,
       avgViewsPerReel,
       totalReach: hasReach ? reachSum : null,
       totalStories,
@@ -473,13 +506,15 @@ export default function ComparePagesPage() {
     };
   }, [activeDataset]);
 
-  // All-pages Bar Chart comparison data (compares ALL pages/people across the fleet)
+  // All-pages Bar Chart comparison data (compares ALL pages/people across the fleet — all formats!)
   const barData = useMemo(() => {
     return activeDataset.map((r) => ({
       name: r.cityName.length > 16 ? `${r.cityName.slice(0, 15)}…` : r.cityName,
       fullName: r.cityName,
+      "Reels Views": r.reelOnlyViews ?? r.totalViews ?? 0,
+      "Carousel Views": r.carouselViews ?? 0,
+      "Photo Post Views": r.singlePostViews ?? 0,
       "Total Views": r.totalViews ?? 0,
-      "Avg / Reel": r.avgViewsPerReel ?? 0,
       "Stories %": Math.min(100, r.storiesPct),
       "Reels %": Math.min(100, r.reelsPct),
       "Work %": r.avgDailyWorkPct ?? r.today.workPct,
@@ -668,7 +703,13 @@ export default function ComparePagesPage() {
 
   const barViewsAllZero =
     barMetric === "views" &&
-    barData.every((d) => d["Total Views"] === 0 && d["Avg / Reel"] === 0);
+    barData.every(
+      (d) =>
+        d["Total Views"] === 0 &&
+        d["Reels Views"] === 0 &&
+        d["Carousel Views"] === 0 &&
+        d["Photo Post Views"] === 0
+    );
 
   return (
     <div className="space-y-4">
@@ -866,12 +907,12 @@ export default function ComparePagesPage() {
           {/* 3. ALL-PAGES ANALYTICS SUMMARY KPI STRIP (5 Clean Cards) */}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
             <MetricCard
-              label={basis === "day" ? "Daily Views" : "Total Views"}
+              label={basis === "day" ? "Daily Views (All)" : "Total Views (All)"}
               value={formatCompact(fleetTotals.totalViews)}
               badge={data.rangeLabel}
               subtext={
                 fleetTotals.totalViews !== null
-                  ? `${formatCompact(fleetTotals.avgViewsPerReel)}/reel${fleetTotals.totalReach !== null ? ` · ${formatCompact(fleetTotals.totalReach)} reach` : ""}`
+                  ? `Reels ${formatCompact(fleetTotals.reelViews)} · Car. ${formatCompact(fleetTotals.carouselViews)} · Posts ${formatCompact(fleetTotals.singlePostViews)}`
                   : "No views recorded in period"
               }
               tone="accent"
@@ -1020,11 +1061,22 @@ export default function ComparePagesPage() {
                       />
                       <YAxis
                         tick={{ fill: "var(--text-faint)", fontSize: 11 }}
+                        tickFormatter={(v) =>
+                          barMetric === "target"
+                            ? `${v}%`
+                            : formatCompact(Number(v))
+                        }
                         axisLine={false}
                         tickLine={false}
-                        unit={barMetric === "target" ? "%" : ""}
+                        width={46}
                       />
                       <Tooltip
+                        formatter={(v, name) => [
+                          barMetric === "target"
+                            ? `${v}%`
+                            : formatNumber(Number(v)),
+                          String(name),
+                        ]}
                         contentStyle={{
                           backgroundColor: "var(--surface-3)",
                           border: "1px solid var(--border-strong)",
@@ -1037,15 +1089,24 @@ export default function ComparePagesPage() {
                       {barMetric === "views" ? (
                         <>
                           <Bar
-                            dataKey="Total Views"
+                            dataKey="Reels Views"
+                            stackId="allViews"
                             fill="var(--primary)"
-                            radius={[6, 6, 0, 0]}
+                            radius={[0, 0, 0, 0]}
                             maxBarSize={44}
                           />
                           <Bar
-                            dataKey="Avg / Reel"
-                            fill="var(--chart-secondary-solid)"
-                            radius={[6, 6, 0, 0]}
+                            dataKey="Carousel Views"
+                            stackId="allViews"
+                            fill="var(--info)"
+                            radius={[0, 0, 0, 0]}
+                            maxBarSize={44}
+                          />
+                          <Bar
+                            dataKey="Photo Post Views"
+                            stackId="allViews"
+                            fill="var(--warning)"
+                            radius={[5, 5, 0, 0]}
                             maxBarSize={44}
                           />
                         </>
@@ -1222,6 +1283,28 @@ export default function ComparePagesPage() {
               </div>
             </div>
           </div>
+
+          {/* 4B. TOP VIRAL CONTENT — SELECTED PERIOD (THIS MONTH / DAY) */}
+          <ViralLeaderboardSection
+            title={`Top Viral Content — ${data.rangeLabel}`}
+            subtitle="Highest-performing Reels, Carousels & Photo Posts published in this period with full Views, Reach, Likes, Comments, Shares & Saves"
+            badgeText={basis === "day" ? "Daily Viral" : "Monthly Viral"}
+            variant="month"
+            items={data.viralPeriod ?? []}
+            timezone={data.timezone}
+            totalFleetViews={fleetTotals.totalViews}
+          />
+
+          {/* 4C. TOP VIRAL CONTENT — OVERALL (ALL-TIME ACROSS ALL SYNCED HISTORY) */}
+          <ViralLeaderboardSection
+            title="Top Viral Content — Overall (All-Time)"
+            subtitle="All-time top viral Reels, Carousels & Photo Posts across every connected city page from Day 1 to today"
+            badgeText="All-Time Hall of Fame"
+            variant="overall"
+            items={data.viralOverall ?? []}
+            timezone={data.timezone}
+            totalFleetViews={data.allTimeTotalViews ?? null}
+          />
 
           {/* 5. COMPLETE FLEET EXECUTION RANKING MATRIX (WITH DEDICATED PER-ACCOUNT MATRIX FILTER) */}
           <div className="card-surface overflow-visible">

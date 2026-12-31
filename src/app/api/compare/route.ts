@@ -672,10 +672,17 @@ export async function GET(request: Request) {
         carouselsCount,
         singlePostsCount,
         postsCount,
+        totalPublished: reelsCount + postsCount,
         totalViews,
         reelOnlyViews: viewsMetrics.cycleReelOnlyViews,
+        carouselViews: viewsMetrics.cycleCarouselViews,
+        singlePostViews: viewsMetrics.cycleSinglePostViews,
         feedPostViews: viewsMetrics.cycleFeedPostViews,
         viewsGained,
+        avgViewsPerItem:
+          totalViews !== null && reelsCount + postsCount > 0
+            ? Math.round(totalViews / (reelsCount + postsCount))
+            : null,
         avgViewsPerReel,
         totalReach: hasReach ? totalReach : null,
         totalLikes: hasLikes ? totalLikes : null,
@@ -793,10 +800,31 @@ export async function GET(request: Request) {
       const totalViews = hasViews
         ? group.reduce((s, r) => s + (r.totalViews ?? 0), 0)
         : null;
-      const avgViewsPerReel =
-        totalViews !== null && reelsCount > 0
-          ? Math.round(totalViews / reelsCount)
+      const hasReelViews = group.some((r) => r.reelOnlyViews !== null);
+      const reelOnlyViews = hasReelViews
+        ? group.reduce((s, r) => s + (r.reelOnlyViews ?? 0), 0)
+        : null;
+      const hasCarViews = group.some((r) => r.carouselViews !== null);
+      const carouselViews = hasCarViews
+        ? group.reduce((s, r) => s + (r.carouselViews ?? 0), 0)
+        : null;
+      const hasSinglePostViews = group.some((r) => r.singlePostViews !== null);
+      const singlePostViews = hasSinglePostViews
+        ? group.reduce((s, r) => s + (r.singlePostViews ?? 0), 0)
+        : null;
+      const hasFeedPostViews = group.some((r) => r.feedPostViews !== null);
+      const feedPostViews = hasFeedPostViews
+        ? group.reduce((s, r) => s + (r.feedPostViews ?? 0), 0)
+        : null;
+      const totalPublished = reelsCount + postsCount;
+      const avgViewsPerItem =
+        totalViews !== null && totalPublished > 0
+          ? Math.round(totalViews / totalPublished)
           : null;
+      const avgViewsPerReel =
+        reelOnlyViews !== null && reelsCount > 0
+          ? Math.round(reelOnlyViews / reelsCount)
+          : avgViewsPerItem;
 
       const hasFollowers = group.some((r) => r.followersGained !== null);
       const followersGained = hasFollowers
@@ -945,10 +973,14 @@ export async function GET(request: Request) {
         carouselsCount,
         singlePostsCount,
         postsCount,
+        totalPublished,
         totalViews,
-        reelOnlyViews: totalViews,
-        feedPostViews: null as number | null,
+        reelOnlyViews,
+        carouselViews,
+        singlePostViews,
+        feedPostViews,
         viewsGained: null as number | null,
+        avgViewsPerItem,
         avgViewsPerReel,
         totalReach,
         totalLikes,
@@ -1046,7 +1078,103 @@ export async function GET(request: Request) {
     totalViews: rows.some((r) => r.totalViews !== null)
       ? rows.reduce((s, r) => s + (r.totalViews ?? 0), 0)
       : null,
+    totalReelViews: rows.some((r) => r.reelOnlyViews !== null)
+      ? rows.reduce((s, r) => s + (r.reelOnlyViews ?? 0), 0)
+      : null,
+    totalCarouselViews: rows.some((r) => r.carouselViews !== null)
+      ? rows.reduce((s, r) => s + (r.carouselViews ?? 0), 0)
+      : null,
+    totalSinglePostViews: rows.some((r) => r.singlePostViews !== null)
+      ? rows.reduce((s, r) => s + (r.singlePostViews ?? 0), 0)
+      : null,
   };
+
+  // Build TWO dedicated All-Format Viral Leaderboards (zero extra DB/API calls):
+  // 1) viralPeriod: Top viral Reels, Carousels & Photo Posts in the selected month/day
+  // 2) viralOverall: Top viral Reels, Carousels & Photo Posts across ALL synced history (Day 1 -> Today)
+  const pageById = new Map(pages.map((p) => [p.id, p]));
+  const latestSnapByMedia = buildLatestSnapshotMap(allSnapshots);
+  const seenOverallIds = new Set<string>();
+  const allViralPool: Array<{
+    id: string;
+    pageId: string;
+    cityName: string;
+    username: string | null;
+    ownerLabel: string;
+    contentKind: "reel" | "carousel" | "post";
+    postedAt: string;
+    postedDateKey: string;
+    permalink: string | null;
+    caption: string | null;
+    views: number;
+    reach: number | null;
+    likes: number;
+    comments: number;
+    shares: number;
+    saved: number;
+    totalEngagements: number;
+    engagementRatePct: number | null;
+  }> = [];
+
+  let allTimeTotalViews = 0;
+
+  for (const m of allMedia) {
+    if (!isTrackableFeedMedia(m)) continue;
+    if (seenOverallIds.has(m.id)) continue;
+    seenOverallIds.add(m.id);
+
+    const page = pageById.get(m.page_id);
+    if (!page) continue;
+
+    const snap = latestSnapByMedia.get(m.id);
+    const views = snap?.views ?? null;
+    if (views === null || views <= 0) continue;
+
+    allTimeTotalViews += views;
+    const reach = snap?.reach ?? null;
+    const likes = snap?.likes ?? 0;
+    const comments = snap?.comments ?? 0;
+    const shares = snap?.shares ?? 0;
+    const saved = snap?.saved ?? 0;
+    const totalEngagements = likes + comments + shares + saved;
+    const engBase = reach && reach > 0 ? reach : views;
+    const engagementRatePct =
+      engBase > 0
+        ? Math.round((totalEngagements / engBase) * 1000) / 10
+        : null;
+
+    const kind = classifyContentKind(m);
+    const postedDateKey = toDateKeyInTimezone(m.posted_at, config.timezone);
+
+    allViralPool.push({
+      id: m.id,
+      pageId: page.id,
+      cityName: page.city_name,
+      username: page.username,
+      ownerLabel: page.owner_label || "Unassigned",
+      contentKind: kind,
+      postedAt: m.posted_at,
+      postedDateKey,
+      permalink: m.permalink,
+      caption: m.caption,
+      views,
+      reach,
+      likes,
+      comments,
+      shares,
+      saved,
+      totalEngagements,
+      engagementRatePct,
+    });
+  }
+
+  allViralPool.sort((a, b) => b.views - a.views);
+
+  const viralPeriod = allViralPool
+    .filter((i) => i.postedDateKey >= startDateKey && i.postedDateKey <= chartEndKey)
+    .slice(0, 60);
+
+  const viralOverall = allViralPool.slice(0, 60);
 
   return NextResponse.json({
     range,
@@ -1065,5 +1193,8 @@ export async function GET(request: Request) {
     fleetBenchmarks,
     rows,
     handlerRows,
+    viralPeriod,
+    viralOverall,
+    allTimeTotalViews,
   });
 }
