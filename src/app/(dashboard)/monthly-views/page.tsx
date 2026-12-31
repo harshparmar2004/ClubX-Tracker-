@@ -546,10 +546,10 @@ export default function MonthlyViewsPage() {
       ? data.availableYears
       : [now.getFullYear(), now.getFullYear() - 1];
 
-  // Stacked bar chart: Reels + Carousels + Photo Posts per page
+  // Stacked bar chart: Reels + Carousels + Photo Posts per page (scales cleanly up to 20 pages full-width)
   const stackedChartData = [...filteredRows]
     .sort((a, b) => (b.totalViews ?? 0) - (a.totalViews ?? 0))
-    .slice(0, 12)
+    .slice(0, 20)
     .map((r) => ({
       city: r.cityName,
       reels: r.reelOnlyViews ?? 0,
@@ -567,28 +567,37 @@ export default function MonthlyViewsPage() {
       format: "Reels",
       views: scopedTotals.reelOnlyViews ?? 0,
       count: scopedTotals.reelsUploaded,
+      avg: scopedTotals.avgViewsPerReel,
       share: Math.round(((scopedTotals.reelOnlyViews ?? 0) / totalViewsSafe) * 1000) / 10,
       color: "var(--primary)",
+      dotClass: "bg-primary",
+      textClass: "text-primary-light",
     },
     {
       format: "Carousels",
       views: scopedTotals.carouselViews ?? 0,
       count: scopedTotals.carouselsUploaded,
+      avg: scopedTotals.avgViewsPerCarousel,
       share: Math.round(((scopedTotals.carouselViews ?? 0) / totalViewsSafe) * 1000) / 10,
       color: "var(--info)",
+      dotClass: "bg-info",
+      textClass: "text-info",
     },
     {
       format: "Photo Posts",
       views: scopedTotals.singlePostViews ?? 0,
       count: scopedTotals.singlePostsUploaded,
+      avg: scopedTotals.avgViewsPerSinglePost,
       share: Math.round(((scopedTotals.singlePostViews ?? 0) / totalViewsSafe) * 1000) / 10,
       color: "var(--warning)",
+      dotClass: "bg-warning",
+      textClass: "text-warning",
     },
   ];
 
   const followersChartData = [...filteredRows]
     .sort((a, b) => (b.followersEnd ?? 0) - (a.followersEnd ?? 0))
-    .slice(0, 12)
+    .slice(0, 20)
     .map((r) => ({
       city: r.cityName,
       followers: r.followersEnd ?? 0,
@@ -772,170 +781,205 @@ export default function MonthlyViewsPage() {
             />
           </div>
 
-          {/* 3. Clean 2-Panel Visual Charts (Stacked All-Format Views + Format Share / Followers) */}
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-            <div className="card-surface xl:col-span-7 p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-[13px] font-bold text-fg">
-                    Monthly Views by Page — All Formats ({data.cycle.label})
-                  </h2>
-                  <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-fg-muted">
-                    <span className="inline-flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-full bg-primary" />
-                      Reels
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-full bg-info" />
-                      Carousels
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-full bg-warning" />
-                      Photo Posts
-                    </span>
-                  </p>
-                </div>
+          {/* 3A. Full-Width Left-to-Right: Monthly Views by Page (All Formats) */}
+          <section className="card-surface p-5">
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-sm font-bold text-fg">
+                  Monthly Views by Page — All Formats ({data.cycle.label})
+                </h2>
+                <p className="mt-0.5 flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-[11px] text-fg-muted">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-primary" />
+                    Reels ({formatCompact(scopedTotals.reelOnlyViews ?? 0)})
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-info" />
+                    Carousels ({formatCompact(scopedTotals.carouselViews ?? 0)})
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-warning" />
+                    Photo Posts ({formatCompact(scopedTotals.singlePostViews ?? 0)})
+                  </span>
+                </p>
               </div>
-              <div style={{ height: 210 }}>
-                {!hasStackedChartData ? (
-                  <div className="glow-border glow-1 flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-surface-2-dim px-4 text-center text-xs text-fg-muted">
-                    No view data available for {data.cycle.label}.
-                  </div>
-                ) : (
-                  <ResponsiveContainer width="100%" height={210}>
-                    <BarChart data={stackedChartData} margin={{ bottom: 14, right: 8 }}>
-                      <CartesianGrid
-                        strokeDasharray="3 3"
-                        stroke="var(--chart-grid)"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="city"
-                        angle={-20}
-                        textAnchor="end"
-                        interval={0}
-                        height={44}
-                        tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
-                        tickFormatter={(v) => formatCompact(Number(v))}
-                        axisLine={false}
-                        tickLine={false}
-                        width={46}
-                      />
-                      <Tooltip
-                        cursor={{ fill: "var(--primary-soft)" }}
-                        formatter={(v, name) => [
-                          formatNumber(Number(v)),
-                          name === "reels"
-                            ? "Reels Views"
-                            : name === "carousels"
-                              ? "Carousel Views"
-                              : "Photo Post Views",
-                        ]}
-                        contentStyle={{
-                          backgroundColor: "var(--surface-3)",
-                          borderRadius: 8,
-                          border: "1px solid var(--border-strong)",
-                          color: "var(--text)",
-                          fontSize: 11.5,
-                          boxShadow: "var(--glow-halo-sm)",
-                        }}
-                        labelStyle={{ color: "var(--text)", fontWeight: 600 }}
-                        itemStyle={{ color: "var(--text-muted)" }}
-                      />
-                      <Bar
-                        dataKey="reels"
-                        stackId="views"
-                        fill="var(--primary)"
-                        radius={[0, 0, 0, 0]}
-                        maxBarSize={42}
-                      />
-                      <Bar
-                        dataKey="carousels"
-                        stackId="views"
-                        fill="var(--info)"
-                        radius={[0, 0, 0, 0]}
-                        maxBarSize={42}
-                      />
-                      <Bar
-                        dataKey="posts"
-                        stackId="views"
-                        fill="var(--warning)"
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={42}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
+
+              <div className="glow-border glow-1 flex flex-wrap items-center gap-3.5 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-[11px] tabular-nums">
+                <div>
+                  <span className="text-fg-subtle">Total </span>
+                  <strong className="font-bold text-fg">
+                    {formatCompact(scopedTotals.totalViews)}
+                  </strong>
+                </div>
+                <span className="h-3 w-px bg-border-strong" />
+                <div>
+                  <span className="text-fg-subtle">Published </span>
+                  <strong className="font-bold text-fg">
+                    {formatNumber(scopedTotals.totalPublished)}
+                  </strong>
+                </div>
+                <span className="h-3 w-px bg-border-strong" />
+                <div>
+                  <span className="text-fg-subtle">Avg / Item </span>
+                  <strong className="font-bold text-primary-light">
+                    {formatCompact(scopedTotals.avgViewsPerItem)}
+                  </strong>
+                </div>
               </div>
             </div>
 
-            <div className="card-surface xl:col-span-5 p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-[13px] font-bold text-fg">
-                    {rightChartMode === "format"
-                      ? `Views by Content Format (${data.cycle.label})`
-                      : `Total Followers by Page (${data.cycle.label})`}
-                  </h2>
-                  <p className="text-[11px] text-fg-muted">
-                    {rightChartMode === "format"
-                      ? "How Reels, Carousels, and Photo Posts contribute to monthly views"
-                      : "Current live follower count across connected city pages"}
-                  </p>
+            <div style={{ height: 240 }}>
+              {!hasStackedChartData ? (
+                <div className="glow-border glow-1 flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-surface-2-dim px-4 text-center text-xs text-fg-muted">
+                  No view data available for {data.cycle.label}.
                 </div>
-                <div className="seg-group inline-flex text-[10.5px]">
-                  <button
-                    type="button"
-                    onClick={() => setRightChartMode("format")}
-                    className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
-                      rightChartMode === "format" ? "seg-item-active" : "seg-item"
-                    }`}
+              ) : (
+                <ResponsiveContainer width="100%" height={240}>
+                  <BarChart
+                    data={stackedChartData}
+                    margin={{ top: 6, right: 16, left: 4, bottom: 8 }}
                   >
-                    Formats
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRightChartMode("followers")}
-                    className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
-                      rightChartMode === "followers" ? "seg-item-active" : "seg-item"
-                    }`}
-                  >
-                    Followers
-                  </button>
-                </div>
-              </div>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      stroke="var(--chart-grid)"
+                      vertical={false}
+                    />
+                    <XAxis
+                      dataKey="city"
+                      interval={0}
+                      height={stackedChartData.length > 10 ? 44 : 28}
+                      angle={stackedChartData.length > 10 ? -22 : 0}
+                      textAnchor={stackedChartData.length > 10 ? "end" : "middle"}
+                      tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                      tickFormatter={(v) => formatCompact(Number(v))}
+                      axisLine={false}
+                      tickLine={false}
+                      width={48}
+                    />
+                    <Tooltip
+                      cursor={{ fill: "var(--primary-soft)" }}
+                      formatter={(v, name) => [
+                        formatNumber(Number(v)),
+                        name === "reels"
+                          ? "Reels Views"
+                          : name === "carousels"
+                            ? "Carousel Views"
+                            : "Photo Post Views",
+                      ]}
+                      contentStyle={{
+                        backgroundColor: "var(--surface-3)",
+                        borderRadius: 8,
+                        border: "1px solid var(--border-strong)",
+                        color: "var(--text)",
+                        fontSize: 11.5,
+                        boxShadow: "var(--glow-halo-sm)",
+                      }}
+                      labelStyle={{ color: "var(--text)", fontWeight: 600 }}
+                      itemStyle={{ color: "var(--text-muted)" }}
+                    />
+                    <Bar
+                      dataKey="reels"
+                      stackId="views"
+                      fill="var(--primary)"
+                      radius={[0, 0, 0, 0]}
+                      maxBarSize={54}
+                    />
+                    <Bar
+                      dataKey="carousels"
+                      stackId="views"
+                      fill="var(--info)"
+                      radius={[0, 0, 0, 0]}
+                      maxBarSize={54}
+                    />
+                    <Bar
+                      dataKey="posts"
+                      stackId="views"
+                      fill="var(--warning)"
+                      radius={[5, 5, 0, 0]}
+                      maxBarSize={54}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </section>
 
-              <div style={{ height: 210 }}>
-                {rightChartMode === "format" ? (
-                  !hasStackedChartData ? (
-                    <div className="glow-border glow-1 flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-surface-2-dim px-4 text-center text-xs text-fg-muted">
-                      No format view data available for {data.cycle.label}.
-                    </div>
-                  ) : (
-                    <ResponsiveContainer width="100%" height={210}>
-                      <BarChart data={formatChartData} margin={{ bottom: 10, right: 8 }}>
+          {/* 3B. Full-Width Left-to-Right: Views by Content Format (with Followers Toggle) */}
+          <section className="card-surface p-5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-sm font-bold text-fg">
+                  {rightChartMode === "format"
+                    ? `Views by Content Format (${data.cycle.label})`
+                    : `Total Followers by Page (${data.cycle.label})`}
+                </h2>
+                <p className="mt-0.5 text-[11px] text-fg-muted">
+                  {rightChartMode === "format"
+                    ? "Exact contribution of Reels, Carousels, and Photo Posts across all pages"
+                    : "Current live follower count across connected city pages"}
+                </p>
+              </div>
+              <div className="seg-group inline-flex h-8 items-center text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setRightChartMode("format")}
+                  className={`inline-flex h-7 items-center rounded-[6px] px-3 font-semibold transition-colors ${
+                    rightChartMode === "format" ? "seg-item-active" : "seg-item"
+                  }`}
+                >
+                  Content Formats
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRightChartMode("followers")}
+                  className={`inline-flex h-7 items-center rounded-[6px] px-3 font-semibold transition-colors ${
+                    rightChartMode === "followers" ? "seg-item-active" : "seg-item"
+                  }`}
+                >
+                  Followers by Page
+                </button>
+              </div>
+            </div>
+
+            {rightChartMode === "format" ? (
+              !hasStackedChartData ? (
+                <div className="glow-border glow-1 flex h-40 items-center justify-center rounded-lg border border-dashed border-border bg-surface-2-dim px-4 text-center text-xs text-fg-muted">
+                  No format view data available for {data.cycle.label}.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-center">
+                  {/* Left-to-right horizontal format bar chart */}
+                  <div className="lg:col-span-7" style={{ height: 185 }}>
+                    <ResponsiveContainer width="100%" height={185}>
+                      <BarChart
+                        data={formatChartData}
+                        layout="vertical"
+                        margin={{ top: 4, right: 24, left: 8, bottom: 4 }}
+                      >
                         <CartesianGrid
                           strokeDasharray="3 3"
                           stroke="var(--chart-grid)"
-                          vertical={false}
+                          horizontal={false}
                         />
                         <XAxis
-                          dataKey="format"
-                          tick={{ fontSize: 11, fill: "var(--text-muted)" }}
-                          axisLine={false}
-                          tickLine={false}
-                        />
-                        <YAxis
+                          type="number"
                           tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
                           tickFormatter={(v) => formatCompact(Number(v))}
                           axisLine={false}
                           tickLine={false}
-                          width={46}
+                        />
+                        <YAxis
+                          type="category"
+                          dataKey="format"
+                          tick={{ fontSize: 11.5, fill: "var(--text)" }}
+                          axisLine={false}
+                          tickLine={false}
+                          width={84}
                         />
                         <Tooltip
                           cursor={{ fill: "var(--primary-soft)" }}
@@ -960,21 +1004,65 @@ export default function MonthlyViewsPage() {
                           labelStyle={{ color: "var(--text)", fontWeight: 600 }}
                           itemStyle={{ color: "var(--text-muted)" }}
                         />
-                        <Bar dataKey="views" radius={[5, 5, 0, 0]} maxBarSize={56}>
+                        <Bar dataKey="views" radius={[0, 6, 6, 0]} barSize={28}>
                           {formatChartData.map((entry) => (
                             <Cell key={entry.format} fill={entry.color} />
                           ))}
                         </Bar>
                       </BarChart>
                     </ResponsiveContainer>
-                  )
-                ) : !hasFollowersChartData ? (
+                  </div>
+
+                  {/* Right side: 3 crisp horizontal format breakdown cards */}
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:col-span-5 lg:grid-cols-1">
+                    {formatChartData.map((item) => (
+                      <div
+                        key={item.format}
+                        className="glow-border glow-1 flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-2 px-3.5 py-2.5"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`h-2.5 w-2.5 shrink-0 rounded-full ${item.dotClass}`}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-fg">
+                              {item.format}
+                            </div>
+                            <div className="text-[10.5px] tabular-nums text-fg-muted">
+                              {formatNumber(item.count)} published ·{" "}
+                              {item.avg !== null
+                                ? `${formatCompact(item.avg)} avg`
+                                : "—"}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right tabular-nums shrink-0">
+                          <div
+                            className={`font-display text-sm font-bold ${item.textClass}`}
+                          >
+                            {formatCompact(item.views)}
+                          </div>
+                          <div className="text-[10.5px] font-semibold text-fg-subtle">
+                            {item.share}% share
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )
+            ) : (
+              <div style={{ height: 215 }}>
+                {!hasFollowersChartData ? (
                   <div className="glow-border glow-1 flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-surface-2-dim px-4 text-center text-xs text-fg-muted">
                     No follower data available for {data.cycle.label}.
                   </div>
                 ) : (
-                  <ResponsiveContainer width="100%" height={210}>
-                    <BarChart data={followersChartData} margin={{ bottom: 14, right: 8 }}>
+                  <ResponsiveContainer width="100%" height={215}>
+                    <BarChart
+                      data={followersChartData}
+                      margin={{ top: 6, right: 16, left: 4, bottom: 8 }}
+                    >
                       <CartesianGrid
                         strokeDasharray="3 3"
                         stroke="var(--chart-grid)"
@@ -982,25 +1070,26 @@ export default function MonthlyViewsPage() {
                       />
                       <XAxis
                         dataKey="city"
-                        angle={-20}
-                        textAnchor="end"
                         interval={0}
-                        height={44}
-                        tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
+                        height={followersChartData.length > 10 ? 44 : 28}
+                        angle={followersChartData.length > 10 ? -22 : 0}
+                        textAnchor={followersChartData.length > 10 ? "end" : "middle"}
+                        tick={{ fontSize: 11, fill: "var(--text-muted)" }}
                         axisLine={false}
                         tickLine={false}
                       />
                       <YAxis
-                        tick={{ fontSize: 10.5, fill: "var(--text-muted)" }}
+                        tick={{ fontSize: 11, fill: "var(--text-muted)" }}
                         tickFormatter={(v) => formatCompact(Number(v))}
                         axisLine={false}
                         tickLine={false}
-                        width={38}
+                        width={42}
                       />
                       <Tooltip
                         cursor={{ fill: "var(--primary-soft)" }}
                         formatter={(v, _name, item) => {
-                          const delta = (item?.payload as { delta?: number })?.delta ?? 0;
+                          const delta =
+                            (item?.payload as { delta?: number })?.delta ?? 0;
                           return [
                             `${formatNumber(Number(v))} total (${formatSigned(delta)} net)`,
                             "Followers",
@@ -1020,15 +1109,15 @@ export default function MonthlyViewsPage() {
                       <Bar
                         dataKey="followers"
                         fill="var(--success)"
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={42}
+                        radius={[5, 5, 0, 0]}
+                        maxBarSize={54}
                       />
                     </BarChart>
                   </ResponsiveContainer>
                 )}
               </div>
-            </div>
-          </div>
+            )}
+          </section>
 
           {/* 4. Sleek Single-Row Toolbar (Zero Clutter) */}
           <div className="card-panel p-2.5">
