@@ -4,15 +4,18 @@ import {
   Bookmark,
   Check,
   Copy,
+  Crown,
   ExternalLink,
   Flame,
   Heart,
+  Medal,
   MessageCircle,
   Share2,
   Trophy,
 } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import { emitToast } from "@/components/ui/ToastProvider";
 import {
   extractReelShortCode,
   formatCompact,
@@ -117,9 +120,15 @@ export function ViralLeaderboardSection({
   const [sortBy, setSortBy] = useState<ViralSortKey>("views");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const handleCopyUrl = (id: string, url: string) => {
+  const handleCopyUrl = (id: string, url: string, cityName?: string) => {
     navigator.clipboard?.writeText(url).catch(() => {});
     setCopiedId(id);
+    emitToast(
+      cityName
+        ? `Copied ${cityName} live Instagram URL`
+        : "Copied live Instagram URL",
+      "success"
+    );
     setTimeout(() => {
       setCopiedId((prev) => (prev === id ? null : prev));
     }, 1500);
@@ -316,6 +325,143 @@ export function ViralLeaderboardSection({
         </div>
       </div>
 
+      {/* Top-3 Viral Podium Strip */}
+      {displayed.length >= 2 && (
+        <div className="grid grid-cols-1 gap-3 border-b border-border bg-bg/40 p-4 md:grid-cols-3">
+          {displayed.slice(0, 3).map((item, idx) => {
+            const rank = idx + 1;
+            const kindBadge = formatKindBadge(item.contentKind);
+            const podiumSurface =
+              rank === 1
+                ? "podium-gold border-warning-border/80 glow-warning"
+                : rank === 2
+                  ? "podium-silver border-border-strong glow-1"
+                  : "podium-bronze border-primary-border/70 glow-2";
+            const rankChip =
+              rank === 1
+                ? "border-warning-border bg-warning-soft text-warning"
+                : rank === 2
+                  ? "border-border-strong bg-surface-3 text-fg"
+                  : "border-primary-border bg-primary-soft text-primary-light";
+            const cleanUrl = item.permalink
+              ? item.permalink
+                  .replace(/^https?:\/\/(www\.)?/, "")
+                  .replace(/\/$/, "")
+              : null;
+
+            return (
+              <div
+                key={`podium-${item.id}`}
+                className={`glow-border relative flex flex-col justify-between rounded-xl border p-3.5 transition-transform duration-200 hover:-translate-y-[1px] ${podiumSurface}`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-bold ${rankChip}`}
+                    >
+                      {rank === 1 ? (
+                        <Crown className="h-3 w-3" />
+                      ) : (
+                        <Medal className="h-3 w-3" />
+                      )}
+                      #{rank} Viral
+                    </span>
+                    <span
+                      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${kindBadge.className}`}
+                    >
+                      {kindBadge.label}
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 flex items-baseline justify-between gap-2">
+                    <div className="min-w-0">
+                      <Link
+                        href={`/pages/${item.pageId}`}
+                        className="font-display block truncate text-[14px] font-bold text-fg transition-colors hover:text-primary-light"
+                      >
+                        {item.cityName}
+                      </Link>
+                      <div className="truncate text-[10.5px] text-fg-muted">
+                        {item.username ? `@${item.username}` : item.ownerLabel} ·{" "}
+                        {formatDateShort(item.postedDateKey)}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right tabular-nums">
+                      <div className="font-display text-[20px] font-bold leading-none text-fg">
+                        {formatCompact(item.views)}
+                      </div>
+                      <div className="mt-0.5 text-[10px] font-medium text-fg-subtle">
+                        {formatNumber(item.views)} views
+                      </div>
+                    </div>
+                  </div>
+
+                  {item.caption && (
+                    <p
+                      className="mt-2 line-clamp-1 text-[11px] text-fg-muted"
+                      title={item.caption}
+                    >
+                      {item.caption.replace(/\s+/g, " ").trim()}
+                    </p>
+                  )}
+                </div>
+
+                <div className="mt-3 space-y-2 border-t border-border/70 pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] tabular-nums text-fg-muted">
+                    <span className="inline-flex items-center gap-1">
+                      <Heart className="h-3 w-3 text-danger" />
+                      <strong className="text-fg">{formatCompact(item.likes)}</strong>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Share2 className="h-3 w-3 text-primary-light" />
+                      <strong className="text-fg">{formatCompact(item.shares)}</strong>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Bookmark className="h-3 w-3 text-fg-subtle" />
+                      <strong className="text-fg">{formatCompact(item.saved)}</strong>
+                    </span>
+                    <span className="font-semibold text-success">
+                      {item.engagementRatePct !== null
+                        ? `${item.engagementRatePct}% eng`
+                        : "—"}
+                    </span>
+                  </div>
+
+                  {item.permalink && cleanUrl && (
+                    <div className="flex items-center gap-1.5">
+                      <a
+                        href={item.permalink}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={item.permalink}
+                        className="inline-flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-lg border border-primary-border/70 bg-primary-soft px-2 py-1 font-mono text-[10px] font-medium text-primary-light transition-colors hover:bg-surface-3 hover:text-fg"
+                      >
+                        <span className="truncate">{cleanUrl}</span>
+                        <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyUrl(`podium-${item.id}`, item.permalink!, item.cityName)
+                        }
+                        title="Copy live Instagram URL"
+                        className="btn-secondary-dark inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-lg"
+                      >
+                        {copiedId === `podium-${item.id}` ? (
+                          <Check className="h-3 w-3 text-success" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Table */}
       {displayed.length === 0 ? (
         <div className="px-5 py-8 text-center text-xs text-fg-muted">
@@ -448,7 +594,9 @@ export function ViralLeaderboardSection({
                           </a>
                           <button
                             type="button"
-                            onClick={() => handleCopyUrl(item.id, item.permalink!)}
+                            onClick={() =>
+                              handleCopyUrl(item.id, item.permalink!, item.cityName)
+                            }
                             title="Copy live Instagram post URL"
                             className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border bg-surface-2 text-fg-muted transition-colors hover:bg-surface-3 hover:text-fg"
                           >

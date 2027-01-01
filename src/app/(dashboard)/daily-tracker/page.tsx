@@ -37,6 +37,7 @@ import {
   type DayReelLinkItem,
 } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
+import { emitToast } from "@/components/ui/ToastProvider";
 import {
   fetchJsonCached,
   getCachedJson,
@@ -756,6 +757,7 @@ export default function DailyTrackerPage() {
     a.download = `clubx-tracker-daily-${data.dateKey}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    emitToast(`Exported Daily Tracker CSV (${data.dateKey})`, "success");
   };
 
   const handleCopyBehindReport = async () => {
@@ -780,9 +782,10 @@ export default function DailyTrackerPage() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedBehind(true);
+      emitToast("Daily Behind report copied to clipboard", "success");
       setTimeout(() => setCopiedBehind(false), 2200);
     } catch {
-      // ignore clipboard errors
+      emitToast("Could not access clipboard", "error");
     }
   };
 

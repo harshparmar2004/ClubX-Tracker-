@@ -36,6 +36,7 @@ import {
   type DayReelLinkItem,
 } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
+import { emitToast } from "@/components/ui/ToastProvider";
 import { PageStatusChip } from "@/components/ui/StatusChip";
 import {
   fetchJsonCached,
@@ -680,9 +681,10 @@ export default function WeeklyTrackingPage() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedBehind(true);
+      emitToast("Weekly Behind report copied to clipboard", "success");
       setTimeout(() => setCopiedBehind(false), 2200);
     } catch {
-      // ignore clipboard errors
+      emitToast("Could not access clipboard", "error");
     }
   };
 

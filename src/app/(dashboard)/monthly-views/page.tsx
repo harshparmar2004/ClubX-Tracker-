@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Download,
   FileBarChart2,
+  FileDown,
   Film,
   Filter,
   Lock,
@@ -42,6 +43,7 @@ import {
   getCachedJson,
 } from "@/lib/cache/client-cache";
 import { formatCompact, formatNumber, formatPct } from "@/lib/format";
+import { exportCityExecutivePdf } from "@/lib/pdf/executive-pdf";
 
 type PageClassification = "top" | "strong" | "growing" | "watchlist";
 
@@ -229,6 +231,7 @@ export default function MonthlyViewsPage() {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [sortKey, setSortKey] = useState<SortKey>("totalViews");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [exportingPdfId, setExportingPdfId] = useState<string | null>(null);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -1616,16 +1619,40 @@ export default function MonthlyViewsPage() {
                                     </div>
                                   </td>
 
-                                  {/* Col 9: Monthly Report Link */}
+                                  {/* Col 9: Monthly Report & Executive PDF */}
                                   <td className="px-2.5 py-2.5 text-right">
-                                    <Link
-                                      href={`/history/report/${r.pageId}?year=${year}&month=${month}`}
-                                      className="btn-secondary-dark inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold"
-                                      title={`Open ${r.cityName} monthly report`}
-                                    >
-                                      <FileBarChart2 className="h-3 w-3 text-primary-light" />
-                                      View
-                                    </Link>
+                                    <div className="inline-flex items-center justify-end gap-1">
+                                      <Link
+                                        href={`/history/report/${r.pageId}?year=${year}&month=${month}`}
+                                        className="btn-secondary-dark inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold"
+                                        title={`Open ${r.cityName} monthly report`}
+                                      >
+                                        <FileBarChart2 className="h-3 w-3 text-primary-light" />
+                                        View
+                                      </Link>
+                                      <button
+                                        type="button"
+                                        disabled={exportingPdfId === r.pageId}
+                                        onClick={async () => {
+                                          setExportingPdfId(r.pageId);
+                                          await exportCityExecutivePdf(r.pageId, {
+                                            year,
+                                            month,
+                                          });
+                                          setExportingPdfId(null);
+                                        }}
+                                        className="btn-secondary-dark inline-flex items-center justify-center rounded-md px-1.5 py-1 text-[11px] font-semibold disabled:opacity-50"
+                                        title={`Download ${r.cityName} branded Executive PDF (${data.cycle.label})`}
+                                      >
+                                        <FileDown
+                                          className={`h-3.5 w-3.5 text-primary-light ${
+                                            exportingPdfId === r.pageId
+                                              ? "animate-pulse"
+                                              : ""
+                                          }`}
+                                        />
+                                      </button>
+                                    </div>
                                   </td>
                                 </tr>
                               );

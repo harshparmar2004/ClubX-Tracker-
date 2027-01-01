@@ -10,6 +10,7 @@ import {
   Download,
   ExternalLink,
   FileBarChart2,
+  FileDown,
   Film,
   Images,
   RefreshCw,
@@ -45,6 +46,7 @@ import {
   invalidateClientCache,
 } from "@/lib/cache/client-cache";
 import { buildPersonWeeklyReport } from "@/lib/format-report";
+import { exportCityExecutivePdf } from "@/lib/pdf/executive-pdf";
 import type {
   DailyStatus,
   PageSafe,
@@ -214,6 +216,7 @@ export default function PageWeeklyReportScreen() {
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [backfillingDate, setBackfillingDate] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [section, setSection] = useState<"days" | "reels" | "stories" | "logs">(
@@ -547,7 +550,7 @@ export default function PageWeeklyReportScreen() {
               </button>
             </div>
 
-            {/* 3. Unified Split Utility Bar: Copy Report | Sync (exact h-8) */}
+            {/* 3. Unified Split Utility Bar: Copy Report | PDF | Sync (exact h-8) */}
             <div className="inline-flex h-8 items-center divide-x divide-border overflow-hidden rounded-lg border border-border-strong bg-surface-2 text-xs">
               <button
                 type="button"
@@ -566,6 +569,22 @@ export default function PageWeeklyReportScreen() {
                     <span>Copy Report</span>
                   </>
                 )}
+              </button>
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={async () => {
+                  setExportingPdf(true);
+                  await exportCityExecutivePdf(page.id);
+                  setExportingPdf(false);
+                }}
+                title={`Download branded Executive PDF Report for ${page.city_name}`}
+                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-50 whitespace-nowrap"
+              >
+                <FileDown
+                  className={`h-3.5 w-3.5 text-primary-light ${exportingPdf ? "animate-pulse" : ""}`}
+                />
+                <span>{exportingPdf ? "Building..." : "PDF"}</span>
               </button>
               {data.isAdmin && (
                 <button

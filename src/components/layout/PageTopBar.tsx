@@ -96,7 +96,7 @@ export function PageHeaderBar({
   }, [ctx?.registerOwner, ctx?.unregisterOwner, ownerId]);
 
   const content = (
-    <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-2 px-4 py-2.5 sm:px-6 lg:min-h-[63px] lg:flex-row lg:items-center lg:justify-between lg:gap-4 lg:px-7 lg:py-1.5">
+    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-2 px-4 py-2.5 sm:px-6 lg:min-h-[63px] lg:flex-row lg:items-center lg:justify-between lg:gap-4 lg:px-7 lg:py-1.5">
       <div className="flex min-w-0 items-center gap-2.5">
         {leading && <div className="shrink-0">{leading}</div>}
         <div className="min-w-0">

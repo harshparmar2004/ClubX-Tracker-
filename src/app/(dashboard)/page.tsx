@@ -33,6 +33,7 @@ import { PageHeaderBar } from "@/components/layout/PageTopBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
+import { emitToast } from "@/components/ui/ToastProvider";
 import {
   fetchJsonCached,
   getCachedJson,
@@ -329,13 +330,15 @@ export default function OverviewPage() {
         state = await pollRes.json();
       }
 
-      setNotice(
-        `Synced ${state.succeeded}/${state.totalPages} active pages (${state.failed} failed).`
-      );
+      const summaryMsg = `Synced ${state.succeeded}/${state.totalPages} active pages${state.failed ? ` (${state.failed} failed)` : ""}.`;
+      emitToast(summaryMsg, state.failed > 0 ? "info" : "success");
+      setNotice(null);
       invalidateClientCache();
       await load(true);
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : "Sync failed");
+      const errMsg = e instanceof Error ? e.message : "Sync failed";
+      emitToast(errMsg, "error");
+      setNotice(null);
     } finally {
       setSyncingAll(false);
     }
