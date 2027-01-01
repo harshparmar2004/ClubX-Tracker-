@@ -627,8 +627,8 @@ tfoot.glow-edge-t::before {
   position: relative;
   background-color: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: var(--specular-top), var(--glow-halo-sm);
+  border-radius: 12px;
+  box-shadow: var(--glow-halo-sm);
   transition: box-shadow 200ms ease, border-color 200ms ease, background-color 200ms ease;
 }
 
@@ -650,7 +650,7 @@ tfoot.glow-edge-t::before {
     -webkit-mask-composite: xor;
     mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     mask-composite: exclude;
-    opacity: 0.36;
+    opacity: 0.48;
     pointer-events: none;
     z-index: 2;
     transition: opacity 200ms ease;
@@ -662,8 +662,8 @@ tfoot.glow-edge-t::before {
   position: relative;
   background-color: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: var(--specular-top), var(--shadow-card);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
   transition: box-shadow 200ms ease, border-color 200ms ease;
 }
 
@@ -685,7 +685,7 @@ tfoot.glow-edge-t::before {
     -webkit-mask-composite: xor;
     mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     mask-composite: exclude;
-    opacity: 0.28;
+    opacity: 0.34;
     pointer-events: none;
     z-index: 2;
     transition: opacity 200ms ease;
@@ -698,8 +698,8 @@ tfoot.glow-edge-t::before {
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: 14px;
-  box-shadow: var(--specular-top), var(--glow-halo-sm);
-  transition: box-shadow 200ms ease, border-color 200ms ease, background-color 200ms ease, transform 200ms ease;
+  box-shadow: var(--glow-halo-sm);
+  transition: box-shadow 200ms ease, border-color 200ms ease, background-color 200ms ease;
 }
 
 @supports ((-webkit-mask-composite: xor) or (mask-composite: exclude)) {
@@ -720,7 +720,7 @@ tfoot.glow-edge-t::before {
     -webkit-mask-composite: xor;
     mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     mask-composite: exclude;
-    opacity: 0.42;
+    opacity: 0.56;
     pointer-events: none;
     z-index: 2;
     transition: opacity 200ms ease;
@@ -728,11 +728,11 @@ tfoot.glow-edge-t::before {
 }
 
 .card-kpi:hover {
-  box-shadow: var(--specular-top), var(--glow-halo-md);
+  box-shadow: var(--glow-halo-md);
 }
 
 .card-kpi:hover::before {
-  opacity: 0.92;
+  opacity: 0.96;
 }
 
 /* Raised sub-cards (pillars, stat strips, muted boxes): Level 1 subtle -> hover Level 2 */
