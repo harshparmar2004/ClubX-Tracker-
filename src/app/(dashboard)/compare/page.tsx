@@ -1091,21 +1091,21 @@ export default function ComparePagesPage() {
                           <Bar
                             dataKey="Reels Views"
                             stackId="allViews"
-                            fill="var(--primary)"
+                            fill="var(--chart-reels)"
                             radius={[0, 0, 0, 0]}
                             maxBarSize={44}
                           />
                           <Bar
                             dataKey="Carousel Views"
                             stackId="allViews"
-                            fill="var(--info)"
+                            fill="var(--chart-carousels)"
                             radius={[0, 0, 0, 0]}
                             maxBarSize={44}
                           />
                           <Bar
                             dataKey="Photo Post Views"
                             stackId="allViews"
-                            fill="var(--warning)"
+                            fill="var(--chart-posts)"
                             radius={[5, 5, 0, 0]}
                             maxBarSize={44}
                           />
@@ -1114,13 +1114,13 @@ export default function ComparePagesPage() {
                         <>
                           <Bar
                             dataKey="Stories %"
-                            fill="var(--primary)"
+                            fill="var(--chart-reels)"
                             radius={[6, 6, 0, 0]}
                             maxBarSize={40}
                           />
                           <Bar
                             dataKey="Reels %"
-                            fill="var(--info)"
+                            fill="var(--chart-carousels)"
                             radius={[6, 6, 0, 0]}
                             maxBarSize={40}
                           />

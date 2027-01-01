@@ -572,9 +572,9 @@ export default function MonthlyViewsPage() {
       count: scopedTotals.reelsUploaded,
       avg: scopedTotals.avgViewsPerReel,
       share: Math.round(((scopedTotals.reelOnlyViews ?? 0) / totalViewsSafe) * 1000) / 10,
-      color: "var(--primary)",
-      dotClass: "bg-primary",
-      textClass: "text-primary-light",
+      color: "var(--chart-reels)",
+      dotClass: "bg-chart-reels",
+      textClass: "text-chart-reels",
     },
     {
       format: "Carousels",
@@ -582,9 +582,9 @@ export default function MonthlyViewsPage() {
       count: scopedTotals.carouselsUploaded,
       avg: scopedTotals.avgViewsPerCarousel,
       share: Math.round(((scopedTotals.carouselViews ?? 0) / totalViewsSafe) * 1000) / 10,
-      color: "var(--info)",
-      dotClass: "bg-info",
-      textClass: "text-info",
+      color: "var(--chart-carousels)",
+      dotClass: "bg-chart-carousels",
+      textClass: "text-chart-carousels",
     },
     {
       format: "Photo Posts",
@@ -592,9 +592,9 @@ export default function MonthlyViewsPage() {
       count: scopedTotals.singlePostsUploaded,
       avg: scopedTotals.avgViewsPerSinglePost,
       share: Math.round(((scopedTotals.singlePostViews ?? 0) / totalViewsSafe) * 1000) / 10,
-      color: "var(--warning)",
-      dotClass: "bg-warning",
-      textClass: "text-warning",
+      color: "var(--chart-posts)",
+      dotClass: "bg-chart-posts",
+      textClass: "text-chart-posts",
     },
   ];
 
@@ -793,15 +793,15 @@ export default function MonthlyViewsPage() {
                 </h2>
                 <p className="mt-0.5 flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-[11px] text-fg-muted">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-primary" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-chart-reels" />
                     Reels ({formatCompact(scopedTotals.reelOnlyViews ?? 0)})
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-info" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-chart-carousels" />
                     Carousels ({formatCompact(scopedTotals.carouselViews ?? 0)})
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-warning" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-chart-posts" />
                     Photo Posts ({formatCompact(scopedTotals.singlePostViews ?? 0)})
                   </span>
                 </p>
@@ -888,23 +888,23 @@ export default function MonthlyViewsPage() {
                     <Bar
                       dataKey="reels"
                       stackId="views"
-                      fill="var(--primary)"
+                      fill="var(--chart-reels)"
                       radius={[0, 0, 0, 0]}
-                      maxBarSize={54}
+                      maxBarSize={48}
                     />
                     <Bar
                       dataKey="carousels"
                       stackId="views"
-                      fill="var(--info)"
+                      fill="var(--chart-carousels)"
                       radius={[0, 0, 0, 0]}
-                      maxBarSize={54}
+                      maxBarSize={48}
                     />
                     <Bar
                       dataKey="posts"
                       stackId="views"
-                      fill="var(--warning)"
+                      fill="var(--chart-posts)"
                       radius={[5, 5, 0, 0]}
-                      maxBarSize={54}
+                      maxBarSize={48}
                     />
                   </BarChart>
                 </ResponsiveContainer>

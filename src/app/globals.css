@@ -102,6 +102,9 @@
   --chart-secondary: rgba(196, 181, 253, 0.55);
   --chart-secondary-solid: #c4b5fd;
   --chart-dot-glow: rgba(139, 92, 246, 0.45);
+  --chart-reels: #8b5cf6;
+  --chart-carousels: #e879f9;
+  --chart-posts: #fb923c;
 
   /* Scrollbar, Selection & Shadows */
   --scrollbar-thumb: rgba(255, 255, 255, 0.14);
@@ -217,6 +220,9 @@ html[data-theme="light"] {
   --chart-secondary: rgba(135, 181, 209, 0.72);
   --chart-secondary-solid: #87b5d1;
   --chart-dot-glow: rgba(53, 112, 150, 0.35);
+  --chart-reels: #2d6a92;
+  --chart-carousels: #58b4d1;
+  --chart-posts: #e8a44a;
 
   /* Scrollbar, Selection & Shadows */
   --scrollbar-thumb: rgba(24, 24, 27, 0.16);
@@ -282,6 +288,9 @@ html[data-theme="light"] {
 
   --color-chart-secondary: var(--chart-secondary);
   --color-chart-secondary-solid: var(--chart-secondary-solid);
+  --color-chart-reels: var(--chart-reels);
+  --color-chart-carousels: var(--chart-carousels);
+  --color-chart-posts: var(--chart-posts);
 }
 
 * {
