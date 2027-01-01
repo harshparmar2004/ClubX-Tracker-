@@ -45,6 +45,8 @@ import {
   getCachedJson,
   invalidateClientCache,
 } from "@/lib/cache/client-cache";
+import { copyTextToClipboard } from "@/lib/export/clipboard";
+import { downloadCsv } from "@/lib/export/csv";
 import { buildPersonWeeklyReport } from "@/lib/format-report";
 import { exportCityExecutivePdf } from "@/lib/pdf/executive-pdf";
 import type {
@@ -307,18 +309,24 @@ export default function PageWeeklyReportScreen() {
         reels_count: d.reels_count,
         reel_min: d.reel_min,
         posts_count: d.posts_count,
+        carousels_count: d.carousels_count,
+        single_posts_count: d.single_posts_count,
         work_pct: d.work_pct,
         reel_links: d.reels
           .map((r) => r.permalink)
           .filter((u): u is string => Boolean(u)),
+        post_links: (d.posts ?? [])
+          .map((p) => p.permalink)
+          .filter((u): u is string => Boolean(u)),
       })),
     });
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(
+      text,
+      `Copied ${page.city_name} Weekly Report`
+    );
+    if (ok) {
       setCopiedReport(true);
       setTimeout(() => setCopiedReport(false), 2200);
-    } catch {
-      // ignore clipboard error
     }
   };
 
@@ -346,51 +354,110 @@ export default function PageWeeklyReportScreen() {
   const handleExportWeeklyCsv = () => {
     if (!data) return;
     const { page, week } = data;
-    const maxReels = Math.max(3, ...week.days.map((d) => d.reels.length));
+    const maxReels = Math.max(2, ...week.days.map((d) => d.reels.length));
+    const maxPosts = Math.max(1, ...week.days.map((d) => d.posts?.length ?? 0));
     const reelHeaders = Array.from(
       { length: maxReels },
       (_, i) => `Reel ${i + 1} Link`
     );
+    const postHeaders = Array.from(
+      { length: maxPosts },
+      (_, i) => `Feed Post ${i + 1} Link`
+    );
     const headers = [
       "Date",
       "City Page",
+      "Handle",
+      "Handler",
       "Status",
-      "Work %",
+      "Execution %",
       "Stories",
       "Story Min",
+      "Stories Short",
       "Reels",
       "Reel Min",
+      "Reels Short",
+      "Carousels",
+      "Photo Posts",
+      "Daily Views",
       ...reelHeaders,
+      ...postHeaders,
     ];
+    let totStories = 0;
+    let totStoryMin = 0;
+    let totReels = 0;
+    let totReelMin = 0;
+    let totCar = 0;
+    let totPost = 0;
+    let totViews = 0;
     const rows = week.days.map((d) => {
-      const links = Array.from(
+      totStories += d.stories_count;
+      totStoryMin += d.story_min;
+      totReels += d.reels_count;
+      totReelMin += d.reel_min;
+      totCar += d.carousels_count ?? 0;
+      totPost += d.single_posts_count ?? 0;
+      totViews += d.reel_views ?? 0;
+      const reelLinks = Array.from(
         { length: maxReels },
         (_, i) => d.reels[i]?.permalink ?? ""
+      );
+      const postLinks = Array.from(
+        { length: maxPosts },
+        (_, i) => d.posts?.[i]?.permalink ?? ""
       );
       return [
         d.date,
         page.city_name,
-        d.status,
+        page.username ? `@${page.username}` : "",
+        page.owner_label,
+        d.status.toUpperCase(),
         d.work_pct !== null ? `${d.work_pct}%` : "",
         d.stories_count,
         d.story_min,
+        Math.max(0, d.story_min - d.stories_count),
         d.reels_count,
         d.reel_min,
-        ...links,
+        Math.max(0, d.reel_min - d.reels_count),
+        d.carousels_count ?? 0,
+        d.single_posts_count ?? 0,
+        d.reel_views ?? "",
+        ...reelLinks,
+        ...postLinks,
       ];
     });
-    const csv = [headers, ...rows]
-      .map((line) =>
-        line.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")
-      )
-      .join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `clubx-tracker-${page.city_name.toLowerCase().replace(/\s+/g, "-")}-week-${week.startDateKey}-to-${week.endDateKey}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const avgWork =
+      week.days.filter((d) => d.work_pct !== null).length > 0
+        ? Math.round(
+            week.days.reduce((s, d) => s + (d.work_pct ?? 0), 0) /
+              week.days.filter((d) => d.work_pct !== null).length
+          )
+        : 0;
+    const summaryRow = [
+      `7-Day Total (${week.startDateKey} to ${week.endDateKey})`,
+      page.city_name,
+      page.username ? `@${page.username}` : "",
+      page.owner_label,
+      `${week.summary.daysComplete}/${week.summary.countableDays} Met`,
+      `${avgWork}%`,
+      totStories,
+      totStoryMin,
+      Math.max(0, totStoryMin - totStories),
+      totReels,
+      totReelMin,
+      Math.max(0, totReelMin - totReels),
+      totCar,
+      totPost,
+      totViews || "",
+      ...Array.from({ length: maxReels + maxPosts }, () => ""),
+    ];
+    downloadCsv({
+      filename: `clubx-tracker-${page.city_name.toLowerCase().replace(/\s+/g, "-")}-week-${week.startDateKey}-to-${week.endDateKey}.csv`,
+      headers,
+      rows,
+      summaryRow,
+      toastMessage: `Exported ${page.city_name} Weekly CSV`,
+    });
   };
 
   if (error) {

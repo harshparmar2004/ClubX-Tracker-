@@ -13,6 +13,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FileDown,
   Film,
   Filter,
   Images,
@@ -37,7 +38,9 @@ import {
   type DayReelLinkItem,
 } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
-import { emitToast } from "@/components/ui/ToastProvider";
+import { copyTextToClipboard } from "@/lib/export/clipboard";
+import { downloadCsv } from "@/lib/export/csv";
+import { exportDailyFleetPdf } from "@/lib/pdf/executive-pdf";
 import {
   fetchJsonCached,
   getCachedJson,
@@ -262,6 +265,7 @@ export default function DailyTrackerPage() {
   const [backfillingId, setBackfillingId] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [copiedBehind, setCopiedBehind] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [fleetSync, setFleetSync] = useState<SyncJobState | null>(null);
   const [syncBannerDismissedJobId, setSyncBannerDismissedJobId] = useState<string | null>(null);
   const [syncCooldownNotice, setSyncCooldownNotice] = useState<string | null>(null);
@@ -701,63 +705,157 @@ export default function DailyTrackerPage() {
   const handleExportCsv = () => {
     if (!data) return;
     const maxReels = Math.max(
-      3,
+      2,
       ...filteredRows.map((r) => r.reels?.length ?? 0)
+    );
+    const maxPosts = Math.max(
+      1,
+      ...filteredRows.map((r) => r.posts?.length ?? 0)
     );
     const reelHeaders = Array.from(
       { length: maxReels },
       (_, i) => `Reel ${i + 1} Link`
     );
+    const postHeaders = Array.from(
+      { length: maxPosts },
+      (_, i) => `Feed Post ${i + 1} Link`
+    );
     const headers = [
       "Date",
       "City Page",
-      "Username",
-      "Owner",
+      "Handle",
+      "Handler",
+      "Status",
+      "Daily Execution %",
       "Stories",
       "Story Min",
+      "Stories Short",
       "Reels",
       "Reel Min",
-      "Status",
-      "Daily Work %",
+      "Reels Short",
+      "Carousels",
+      "Photo Posts",
       ...reelHeaders,
+      ...postHeaders,
       `Monthly Reels (${data.cycle.label})`,
       `Monthly Views (${data.cycle.label})`,
     ];
+    let totalCarousels = 0;
+    let totalSinglePosts = 0;
     const lines = filteredRows.map((r) => {
       const work = computeDailyWork(r);
+      const carCount = r.carousels_count ?? 0;
+      const postCount = r.single_posts_count ?? 0;
+      totalCarousels += carCount;
+      totalSinglePosts += postCount;
       const reelUrls = Array.from(
         { length: maxReels },
         (_, i) => r.reels?.[i]?.permalink ?? ""
+      );
+      const postUrls = Array.from(
+        { length: maxPosts },
+        (_, i) => r.posts?.[i]?.permalink ?? ""
       );
       return [
         r.date,
         r.city_name,
         r.username ? `@${r.username}` : "",
         r.owner_label,
+        r.status.toUpperCase(),
+        work.pct !== null ? `${work.pct}%` : "",
         r.stories_count,
         r.story_min,
+        r.stories_short,
         r.reels_count,
         r.reel_min,
-        r.status,
-        work.pct !== null ? `${work.pct}%` : "",
+        r.reels_short,
+        carCount,
+        postCount,
         ...reelUrls,
+        ...postUrls,
         r.cycle_reels_count,
         r.cycle_reel_views ?? "",
       ];
     });
-    const csv = [headers, ...lines]
-      .map((row) =>
-        row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")
-      )
-      .join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `clubx-tracker-daily-${data.dateKey}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    emitToast(`Exported Daily Tracker CSV (${data.dateKey})`, "success");
+    const fleetWorkDenom = scopedStats.storiesTarget + scopedStats.reelsTarget;
+    const fleetWorkPct =
+      fleetWorkDenom > 0
+        ? Math.round(
+            ((filteredRows.reduce(
+              (s, r) => s + Math.min(r.stories_count, r.story_min),
+              0
+            ) +
+              filteredRows.reduce(
+                (s, r) => s + Math.min(r.reels_count, r.reel_min),
+                0
+              )) /
+              fleetWorkDenom) *
+              100
+          )
+        : 0;
+    const summaryRow = [
+      data.dateKey,
+      `Fleet Total (${filteredRows.length} pages)`,
+      "",
+      "",
+      `${scopedStats.complete} Met`,
+      `${fleetWorkPct}%`,
+      scopedStats.storiesPosted,
+      scopedStats.storiesTarget,
+      Math.max(0, scopedStats.storiesTarget - scopedStats.storiesPosted),
+      scopedStats.reelsPosted,
+      scopedStats.reelsTarget,
+      Math.max(0, scopedStats.reelsTarget - scopedStats.reelsPosted),
+      totalCarousels,
+      totalSinglePosts,
+      ...Array.from({ length: maxReels + maxPosts }, () => ""),
+      scopedStats.totalCycleReels,
+      scopedStats.cycleViews ?? "",
+    ];
+
+    downloadCsv({
+      filename: `clubx-tracker-daily-${data.dateKey}.csv`,
+      headers,
+      rows: lines,
+      summaryRow,
+      toastMessage: `Exported Daily Tracker CSV (${data.dateKey})`,
+    });
+  };
+
+  const handleExportDailyPdf = async () => {
+    if (!data) return;
+    setExportingPdf(true);
+    await exportDailyFleetPdf({
+      dateKey: data.dateKey,
+      timezone: data.timezone,
+      cutoffLabel: formatHourLabel12h(data.managerReviewTime ?? "22:30"),
+      cycleLabel: data.cycle.label,
+      summary: {
+        totalPages: scopedStats.total,
+        complete: scopedStats.complete,
+        partial: scopedStats.partial,
+        missed: scopedStats.missed,
+        storiesPosted: scopedStats.storiesPosted,
+        storiesTarget: scopedStats.storiesTarget,
+        reelsPosted: scopedStats.reelsPosted,
+        reelsTarget: scopedStats.reelsTarget,
+      },
+      rows: filteredRows.map((r) => ({
+        cityName: r.city_name,
+        username: r.username,
+        ownerLabel: r.owner_label,
+        storiesCount: r.stories_count,
+        storyMin: r.story_min,
+        reelsCount: r.reels_count,
+        reelMin: r.reel_min,
+        carouselsCount: r.carousels_count ?? 0,
+        singlePostsCount: r.single_posts_count ?? 0,
+        workPct: computeDailyWork(r).pct,
+        status: r.status,
+        cycleViews: r.cycle_reel_views,
+      })),
+    });
+    setExportingPdf(false);
   };
 
   const handleCopyBehindReport = async () => {
@@ -776,16 +874,19 @@ export default function DailyTrackerPage() {
         reel_min: r.reel_min,
         stories_short: r.stories_short,
         reels_short: r.reels_short,
+        posts_count: r.posts_count,
+        carousels_count: r.carousels_count,
+        single_posts_count: r.single_posts_count,
         status: r.status,
       })),
     });
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(
+      text,
+      "Daily Behind report copied to clipboard"
+    );
+    if (ok) {
       setCopiedBehind(true);
-      emitToast("Daily Behind report copied to clipboard", "success");
       setTimeout(() => setCopiedBehind(false), 2200);
-    } catch {
-      emitToast("Could not access clipboard", "error");
     }
   };
 
@@ -944,8 +1045,20 @@ export default function DailyTrackerPage() {
               </button>
               <button
                 type="button"
+                disabled={exportingPdf}
+                onClick={handleExportDailyPdf}
+                title="Download Dark-Theme Daily Compliance PDF Report"
+                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-50 whitespace-nowrap"
+              >
+                <FileDown
+                  className={`h-3.5 w-3.5 text-primary-light ${exportingPdf ? "animate-pulse" : ""}`}
+                />
+                <span>{exportingPdf ? "PDF..." : "PDF"}</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleExportCsv}
-                title="Export daily checklist with saved live Reel links"
+                title="Export Excel-safe daily checklist with live Reel & Feed Post links"
                 className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
               >
                 <Download className="h-3.5 w-3.5" />

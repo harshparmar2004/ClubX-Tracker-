@@ -65,6 +65,8 @@ export async function GET(request: Request) {
   const last7Dates = listDateKeysBetween(start7Key, todayKey);
   const earliestWindow =
     start7Key < cycle.startDateKey ? start7Key : cycle.startDateKey;
+  const effectiveCycleEnd =
+    cycle.endDateKey < todayKey ? cycle.endDateKey : todayKey;
 
   const [stories, media, allSnapshots, dailyRecords, followerSnaps] =
     await Promise.all([
@@ -112,9 +114,18 @@ export async function GET(request: Request) {
   const storyMin = page.story_min ?? config.default_story_min;
   const reelMin = page.reel_min ?? config.default_reel_min;
 
+  // Count Carousels & Photo Posts per date for the audit log
+  const feedCountByDate = new Map<string, { carousels: number; posts: number }>();
   const items = media.map((m) => {
     const snap = latestSnap.get(m.id);
     const kind = classifyContentKind(m);
+    const dateKey = toDateKeyInTimezone(m.posted_at, config.timezone);
+    if (kind === "carousel" || kind === "post") {
+      const cur = feedCountByDate.get(dateKey) ?? { carousels: 0, posts: 0 };
+      if (kind === "carousel") cur.carousels += 1;
+      else cur.posts += 1;
+      feedCountByDate.set(dateKey, cur);
+    }
     const views = snap?.views ?? 0;
     const reach = snap?.reach ?? 0;
     const likes = snap?.likes ?? 0;
@@ -123,7 +134,7 @@ export async function GET(request: Request) {
     const saved = snap?.saved ?? 0;
     return {
       id: m.id,
-      dateKey: toDateKeyInTimezone(m.posted_at, config.timezone),
+      dateKey,
       kind,
       views,
       reach,
@@ -186,10 +197,11 @@ export async function GET(request: Request) {
     .sort((a, b) => b.views - a.views)
     .slice(0, 5);
 
-  const last7Days = last7Dates.map((dateKey) => {
+  const buildDayRow = (dateKey: string) => {
     const rec = recordByDate.get(dateKey);
     const storiesCount = rec?.stories_count ?? 0;
     const reelsCount = rec?.reels_count ?? 0;
+    const feed = feedCountByDate.get(dateKey) ?? { carousels: 0, posts: 0 };
     const workPct = Math.round(
       ((Math.min(storiesCount, storyMin) + Math.min(reelsCount, reelMin)) /
         Math.max(1, storyMin + reelMin)) *
@@ -202,15 +214,24 @@ export async function GET(request: Request) {
       storyMin,
       reelsCount,
       reelMin,
+      carouselsCount: feed.carousels,
+      postsCount: feed.posts,
       status: rec?.status ?? "missed",
       workPct,
     };
-  });
+  };
 
-  const cycleDays = resolved.records.filter(
-    (r) => r.date >= cycle.startDateKey && r.date <= cycle.endDateKey
-  );
+  const last7Days = last7Dates.map(buildDayRow);
+
+  const cycleDays = resolved.records
+    .filter((r) => r.date >= cycle.startDateKey && r.date <= effectiveCycleEnd)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const cycleDayRows = cycleDays.map((r) => buildDayRow(r.date));
   const storiesCycle = cycleDays.reduce((s, r) => s + r.stories_count, 0);
+  const daysComplete = cycleDays.filter((r) => r.status === "complete").length;
+  const daysPartial = cycleDays.filter((r) => r.status === "partial").length;
+  const daysMissed = cycleDays.filter((r) => r.status === "missed").length;
   const workDone = cycleDays.reduce(
     (s, r) =>
       s + Math.min(r.stories_count, storyMin) + Math.min(r.reels_count, reelMin),
@@ -245,10 +266,14 @@ export async function GET(request: Request) {
       storiesCycle,
       cycleWorkPct,
       trackedDays: cycleDays.length,
+      daysComplete,
+      daysPartial,
+      daysMissed,
     },
     allTimeSummary: summarize(items),
     topCyclePosts,
     topAllTimePosts,
     last7Days,
+    cycleDayRows,
   });
 }

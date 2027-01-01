@@ -6,9 +6,11 @@ import {
   ArrowUpRight,
   BarChart3,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   FileBarChart2,
   FileDown,
@@ -43,7 +45,13 @@ import {
   getCachedJson,
 } from "@/lib/cache/client-cache";
 import { formatCompact, formatNumber, formatPct } from "@/lib/format";
-import { exportCityExecutivePdf } from "@/lib/pdf/executive-pdf";
+import { copyTextToClipboard } from "@/lib/export/clipboard";
+import { downloadCsv } from "@/lib/export/csv";
+import { buildMonthlyFleetReport } from "@/lib/format-report";
+import {
+  exportCityExecutivePdf,
+  exportMonthlyFleetPdf,
+} from "@/lib/pdf/executive-pdf";
 
 type PageClassification = "top" | "strong" | "growing" | "watchlist";
 
@@ -232,6 +240,8 @@ export default function MonthlyViewsPage() {
   const [sortKey, setSortKey] = useState<SortKey>("totalViews");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [exportingPdfId, setExportingPdfId] = useState<string | null>(null);
+  const [exportingFleetPdf, setExportingFleetPdf] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -523,19 +533,119 @@ export default function MonthlyViewsPage() {
           : "",
     ]);
 
-    const csv = [headers, ...csvRows]
-      .map((line) =>
-        line.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")
-      )
-      .join("\n");
+    const summaryRow = [
+      data.cycle.label,
+      `Fleet Total (${scopedTotals.count} pages)`,
+      "",
+      "",
+      "—",
+      scopedTotals.reelsUploaded,
+      scopedTotals.carouselsUploaded,
+      scopedTotals.singlePostsUploaded,
+      scopedTotals.totalPublished,
+      scopedTotals.reelOnlyViews ?? "",
+      scopedTotals.carouselViews ?? "",
+      scopedTotals.singlePostViews ?? "",
+      scopedTotals.totalViews ?? "",
+      scopedTotals.avgViewsPerItem ?? "",
+      scopedTotals.avgViewsPerReel ?? "",
+      scopedTotals.followersEnd ?? "",
+      scopedTotals.followersGained ?? "",
+      scopedTotals.storiesShared,
+      scopedTotals.workRatePct !== null ? `${scopedTotals.workRatePct}%` : "",
+    ];
 
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `clubx-tracker-all-format-views-${year}-${String(month).padStart(2, "0")}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv({
+      filename: `clubx-tracker-all-format-views-${year}-${String(month).padStart(2, "0")}.csv`,
+      headers,
+      rows: csvRows,
+      summaryRow,
+      toastMessage: `Exported Monthly Views CSV (${data.cycle.label})`,
+    });
+  };
+
+  const handleCopyMonthlySummary = async () => {
+    if (!data) return;
+    const text = buildMonthlyFleetReport({
+      cycleLabel: data.cycle.label,
+      totalViews: scopedTotals.totalViews,
+      reelOnlyViews: scopedTotals.reelOnlyViews ?? 0,
+      carouselViews: scopedTotals.carouselViews ?? 0,
+      singlePostViews: scopedTotals.singlePostViews ?? 0,
+      totalPublished: scopedTotals.totalPublished,
+      totalFollowers: scopedTotals.followersEnd,
+      fleetWorkPct: scopedTotals.workRatePct,
+      rows: filteredRows.map((r) => ({
+        cityName: r.cityName,
+        username: r.username,
+        ownerLabel: r.ownerLabel,
+        totalViews: r.totalViews,
+        reelOnlyViews: r.reelOnlyViews,
+        carouselViews: r.carouselViews,
+        singlePostViews: r.singlePostViews,
+        reelsUploaded: r.reelsUploaded,
+        carouselsUploaded: r.carouselsUploaded,
+        singlePostsUploaded: r.singlePostsUploaded,
+        followersEnd: r.followersEnd,
+        followersGained: r.followersGained,
+        storiesShared: r.storiesShared,
+        workRatePct: r.workRatePct,
+        completionPct: r.completionPct,
+      })),
+    });
+    const ok = await copyTextToClipboard(
+      text,
+      `Copied ${data.cycle.label} Monthly Fleet Summary`
+    );
+    if (ok) {
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2200);
+    }
+  };
+
+  const handleExportMonthlyFleetPdf = async () => {
+    if (!data) return;
+    setExportingFleetPdf(true);
+    await exportMonthlyFleetPdf({
+      cycleLabel: data.cycle.label,
+      startDateKey: data.cycle.startDateKey,
+      endDateKey: data.cycle.endDateKey,
+      summary: {
+        totalPages: scopedTotals.count,
+        totalViews: scopedTotals.totalViews,
+        reelOnlyViews: scopedTotals.reelOnlyViews ?? 0,
+        carouselViews: scopedTotals.carouselViews ?? 0,
+        singlePostViews: scopedTotals.singlePostViews ?? 0,
+        totalPublished: scopedTotals.totalPublished,
+        reelsUploaded: scopedTotals.reelsUploaded,
+        carouselsUploaded: scopedTotals.carouselsUploaded,
+        singlePostsUploaded: scopedTotals.singlePostsUploaded,
+        avgViewsPerItem: scopedTotals.avgViewsPerItem,
+        followersEnd: scopedTotals.followersEnd,
+        followersGained: scopedTotals.followersGained,
+        storiesShared: scopedTotals.storiesShared,
+        fleetWorkPct: scopedTotals.workRatePct,
+      },
+      rows: filteredRows.map((r) => ({
+        cityName: r.cityName,
+        username: r.username,
+        ownerLabel: r.ownerLabel,
+        tierLabel: TIER_META[r.classification].short,
+        reelsUploaded: r.reelsUploaded,
+        carouselsUploaded: r.carouselsUploaded ?? 0,
+        singlePostsUploaded: r.singlePostsUploaded ?? 0,
+        reelOnlyViews: r.reelOnlyViews ?? null,
+        feedPostViews:
+          r.feedPostViews ?? (r.carouselViews ?? 0) + (r.singlePostViews ?? 0),
+        totalViews: r.totalViews,
+        avgViewsPerItem: r.avgViewsPerItem ?? r.avgViewsPerReel,
+        followersEnd: r.followersEnd,
+        followersGained: r.followersGained,
+        storiesShared: r.storiesShared,
+        workRatePct: r.workRatePct ?? r.completionPct,
+      })),
+    });
+    setExportingFleetPdf(false);
   };
 
   if (loading && !data) return <PageSkeleton />;
@@ -689,6 +799,38 @@ export default function MonthlyViewsPage() {
                     </option>
                   ))}
                 </select>
+                <div className="inline-flex h-8 items-center divide-x divide-border overflow-hidden rounded-lg border border-border-strong bg-surface-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={handleCopyMonthlySummary}
+                    title={`Copy ${data.cycle.label} Monthly Fleet Summary for WhatsApp / Slack`}
+                    className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
+                  >
+                    {copiedSummary ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-success" />
+                        <span className="text-success">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 text-primary-light" />
+                        <span>Copy Summary</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingFleetPdf}
+                    onClick={handleExportMonthlyFleetPdf}
+                    title={`Download Dark-Theme Monthly Fleet PDF (${data.cycle.label})`}
+                    className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <FileDown
+                      className={`h-3.5 w-3.5 text-primary-light ${exportingFleetPdf ? "animate-pulse" : ""}`}
+                    />
+                    <span>{exportingFleetPdf ? "PDF..." : "PDF"}</span>
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={handleExportCsv}
@@ -1638,6 +1780,7 @@ export default function MonthlyViewsPage() {
                                           await exportCityExecutivePdf(r.pageId, {
                                             year,
                                             month,
+                                            includeFullCycleLog: true,
                                           });
                                           setExportingPdfId(null);
                                         }}

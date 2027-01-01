@@ -1,7 +1,5 @@
 "use client";
 
-import jsPDF from "jspdf";
-import autoTable from "jspdf-autotable";
 import {
   ArrowDownRight,
   ArrowLeft,
@@ -9,7 +7,7 @@ import {
   Check,
   Copy,
   Download,
-  FileText,
+  FileDown,
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
@@ -30,9 +28,12 @@ import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
 import { DailyStatusChip } from "@/components/ui/StatusChip";
 import { fetchJsonCached, getCachedJson } from "@/lib/cache/client-cache";
 import type { DailyRecord, DailyStatus, PageSafe } from "@/lib/db/types";
+import { copyTextToClipboard } from "@/lib/export/clipboard";
+import { downloadCsv } from "@/lib/export/csv";
 import { formatCompact, formatNumber, formatPct } from "@/lib/format";
 import { buildPersonMonthlyReport } from "@/lib/format-report";
 import type { PageCycleMetrics } from "@/lib/metrics/analytics";
+import { exportCityExecutivePdf } from "@/lib/pdf/executive-pdf";
 
 interface ReportData {
   page: PageSafe;
@@ -140,6 +141,7 @@ function PageReportInner() {
   );
   const [error, setError] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -165,8 +167,21 @@ function PageReportInner() {
     };
   }, [params.pageId, year, month]);
 
+  const computeMonthlyWorkPct = (recs: DailyRecord[], fallback: number | null) => {
+    const valid = recs.filter((r) => r.status !== "incomplete");
+    if (valid.length === 0) return fallback;
+    const done = valid.reduce(
+      (s, r) =>
+        s + Math.min(r.stories_count, r.story_min) + Math.min(r.reels_count, r.reel_min),
+      0
+    );
+    const target = valid.reduce((s, r) => s + r.story_min + r.reel_min, 0);
+    return target > 0 ? Math.round((done / target) * 1000) / 10 : fallback;
+  };
+
   const handleCopyMonthlyReport = async () => {
     if (!data) return;
+    const workPct = computeMonthlyWorkPct(data.records, data.metrics.completionPct);
     const text = buildPersonMonthlyReport({
       cityName: data.page.city_name,
       username: data.page.username,
@@ -177,22 +192,30 @@ function PageReportInner() {
       storyMin: data.metrics.storyMin,
       reelMin: data.metrics.reelMin,
       completionPct: data.metrics.completionPct,
+      workRatePct: workPct,
       daysComplete: data.metrics.daysComplete,
       daysPartial: data.metrics.daysPartial,
       daysMissed: data.metrics.daysMissed,
       countableDays: data.metrics.countableDays,
       totalStories: data.metrics.totalStories,
-      totalReels: data.metrics.totalReels,
+      totalReels: data.metrics.reelsPublishedInCycle || data.metrics.totalReels,
+      totalCarousels: data.metrics.carouselsPublishedInCycle ?? 0,
+      totalSinglePosts: data.metrics.postsPublishedInCycle ?? 0,
       cycleReelViews: data.metrics.cycleReelViews,
-      avgViewsPerReel: data.metrics.avgViewsPerReel,
+      cycleReelOnlyViews: data.metrics.cycleReelOnlyViews,
+      cycleCarouselViews: data.metrics.cycleCarouselViews,
+      cycleSinglePostViews: data.metrics.cycleSinglePostViews,
+      avgViewsPerReel: data.metrics.avgViewsPerReelOnly ?? data.metrics.avgViewsPerReel,
+      avgViewsPerItem: data.metrics.avgViewsPerReel,
       shortfallDays: data.shortfallDays,
     });
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(
+      text,
+      `Copied ${data.page.city_name} Monthly Report (${data.cycle.label})`
+    );
+    if (ok) {
       setCopiedReport(true);
       setTimeout(() => setCopiedReport(false), 2200);
-    } catch {
-      // ignore clipboard error
     }
   };
 
@@ -200,136 +223,91 @@ function PageReportInner() {
     if (!data) return;
     const headers = [
       "Date",
-      "City",
+      "Weekday",
+      "City Page",
+      "Handler",
       "Handle",
       "Status",
+      "Execution %",
       "Stories",
       "Story Min",
+      "Stories Short",
       "Reels",
       "Reel Min",
+      "Reels Short",
     ];
-    const rows = data.records.map((r) => [
-      r.date,
-      data.page.city_name,
-      data.page.username ? `@${data.page.username}` : "",
-      r.status,
-      String(r.stories_count),
-      String(r.story_min),
-      String(r.reels_count),
-      String(r.reel_min),
-    ]);
-
-    const csv = [headers, ...rows]
-      .map((line) =>
-        line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(",")
-      )
-      .join("\n");
-
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `clubx-tracker-${data.page.city_name.toLowerCase().replace(/\s+/g, "-")}-${year}-${String(month).padStart(2, "0")}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleExportPdf = () => {
-    if (!data) return;
-    const doc = new jsPDF({ unit: "pt", format: "a4" });
-    const { page, cycle, metrics, previousMetrics, previousCycleLabel } = data;
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(18);
-    doc.setTextColor(15, 23, 42);
-    doc.text(`ClubX Tracker Monthly Report — ${page.city_name}`, 40, 48);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(10);
-    doc.setTextColor(100, 116, 139);
-    doc.text(
-      `${page.username ? `@${page.username}` : "Unconnected"}  |  Owner: ${page.owner_label || "Unassigned"}  |  Cycle: ${cycle.label} (${cycle.startDateKey} to ${cycle.endDateKey})`,
-      40,
-      66
-    );
-
-    autoTable(doc, {
-      startY: 84,
-      head: [["Metric", cycle.label, previousCycleLabel]],
-      body: [
-        [
-          "Completion Rate (excl. incomplete)",
-          formatPct(metrics.completionPct),
-          formatPct(previousMetrics.completionPct),
-        ],
-        [
-          "Days Complete / Partial / Missed / Incomplete",
-          `${metrics.daysComplete} / ${metrics.daysPartial} / ${metrics.daysMissed} / ${metrics.daysIncomplete}`,
-          `${previousMetrics.daysComplete} / ${previousMetrics.daysPartial} / ${previousMetrics.daysMissed} / ${previousMetrics.daysIncomplete}`,
-        ],
-        [
-          "Total Stories Published",
-          formatNumber(metrics.totalStories),
-          formatNumber(previousMetrics.totalStories),
-        ],
-        [
-          "Total Reels Published",
-          formatNumber(metrics.totalReels),
-          formatNumber(previousMetrics.totalReels),
-        ],
-        [
-          "Cycle Reel Views (Posted in Cycle)",
-          formatNumber(metrics.cycleReelViews),
-          formatNumber(previousMetrics.cycleReelViews),
-        ],
-        [
-          "Views Gained in Cycle (Snapshot Delta)",
-          formatNumber(metrics.cycleViewsGained),
-          formatNumber(previousMetrics.cycleViewsGained),
-        ],
-      ],
-      headStyles: { fillColor: [53, 112, 150] },
-      styles: { fontSize: 9 },
+    let totStories = 0;
+    let totStoryMin = 0;
+    let totReels = 0;
+    let totReelMin = 0;
+    const rows = data.records.map((r) => {
+      totStories += r.stories_count;
+      totStoryMin += r.story_min;
+      totReels += r.reels_count;
+      totReelMin += r.reel_min;
+      const dt = new Date(`${r.date}T12:00:00Z`);
+      const wd = new Intl.DateTimeFormat("en-US", {
+        weekday: "short",
+        timeZone: "UTC",
+      }).format(dt);
+      const dayPct = Math.round(
+        ((Math.min(r.stories_count, r.story_min) +
+          Math.min(r.reels_count, r.reel_min)) /
+          Math.max(1, r.story_min + r.reel_min)) *
+          100
+      );
+      return [
+        r.date,
+        wd,
+        data.page.city_name,
+        data.page.owner_label || "Unassigned",
+        data.page.username ? `@${data.page.username}` : "",
+        r.status.toUpperCase(),
+        r.status === "incomplete" ? "" : `${dayPct}%`,
+        r.stories_count,
+        r.story_min,
+        Math.max(0, r.story_min - r.stories_count),
+        r.reels_count,
+        r.reel_min,
+        Math.max(0, r.reel_min - r.reels_count),
+      ];
     });
 
-    const afterSummaryY =
-      (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable
-        ?.finalY ?? 240;
+    const monthlyExec = computeMonthlyWorkPct(data.records, data.metrics.completionPct);
+    const summaryRow = [
+      `Monthly Total (${data.cycle.label})`,
+      `${data.records.length}d`,
+      data.page.city_name,
+      data.page.owner_label || "Unassigned",
+      data.page.username ? `@${data.page.username}` : "",
+      `${data.metrics.daysComplete}/${data.metrics.countableDays} Met`,
+      monthlyExec !== null ? `${monthlyExec}%` : "",
+      totStories,
+      totStoryMin,
+      Math.max(0, totStoryMin - totStories),
+      totReels,
+      totReelMin,
+      Math.max(0, totReelMin - totReels),
+    ];
 
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(12);
-    doc.setTextColor(15, 23, 42);
-    doc.text("Missed & Partial Days Breakdown", 40, afterSummaryY + 26);
+    downloadCsv({
+      filename: `clubx-tracker-${data.page.city_name.toLowerCase().replace(/\s+/g, "-")}-${year}-${String(month).padStart(2, "0")}.csv`,
+      headers,
+      rows,
+      summaryRow,
+      toastMessage: `Exported ${data.page.city_name} Monthly CSV (${data.cycle.label})`,
+    });
+  };
 
-    if (data.shortfallDays.length === 0) {
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(10);
-      doc.setTextColor(16, 185, 129);
-      doc.text("No missed or partial days during this cycle.", 40, afterSummaryY + 46);
-    } else {
-      autoTable(doc, {
-        startY: afterSummaryY + 36,
-        head: [["Date", "Status", "Stories", "Reels", "Shortfall"]],
-        body: data.shortfallDays.map((s) => [
-          s.date,
-          s.status.toUpperCase(),
-          `${s.stories_count}/${s.story_min}`,
-          `${s.reels_count}/${s.reel_min}`,
-          [
-            s.stories_short > 0 ? `-${s.stories_short} stories` : null,
-            s.reels_short > 0 ? `-${s.reels_short} reel(s)` : null,
-          ]
-            .filter(Boolean)
-            .join(", "),
-        ]),
-        headStyles: { fillColor: [51, 65, 85] },
-        styles: { fontSize: 9 },
-      });
-    }
-
-    doc.save(
-      `clubx-tracker-report-${page.city_name.toLowerCase().replace(/\s+/g, "-")}-${year}-${String(month).padStart(2, "0")}.pdf`
-    );
+  const handleExportPdf = async () => {
+    if (!data) return;
+    setExportingPdf(true);
+    await exportCityExecutivePdf(data.page.id, {
+      year,
+      month,
+      includeFullCycleLog: true,
+    });
+    setExportingPdf(false);
   };
 
   if (error) {
@@ -339,6 +317,19 @@ function PageReportInner() {
 
   const { page, cycle, metrics, previousMetrics, records, shortfallDays } = data;
   const recordMap = new Map(records.map((r) => [r.date, r]));
+  const monthlyExecPct = computeMonthlyWorkPct(records, metrics.completionPct);
+  const totalReelsAll = metrics.reelsPublishedInCycle || metrics.totalReels;
+  const totalCarousels = metrics.carouselsPublishedInCycle ?? 0;
+  const totalSinglePosts = metrics.postsPublishedInCycle ?? 0;
+  const totalPublishedAll = totalReelsAll + totalCarousels + totalSinglePosts;
+  const prevPublishedAll =
+    (previousMetrics.reelsPublishedInCycle || previousMetrics.totalReels) +
+    (previousMetrics.carouselsPublishedInCycle ?? 0) +
+    (previousMetrics.postsPublishedInCycle ?? 0);
+  const firstDateWeekday =
+    data.calendarDates.length > 0
+      ? new Date(`${data.calendarDates[0]}T12:00:00Z`).getUTCDay()
+      : 0;
   const chartData = records.map((r) => ({
     date: r.date.slice(5),
     stories: r.stories_count,
@@ -433,11 +424,15 @@ function PageReportInner() {
               </button>
               <button
                 type="button"
+                disabled={exportingPdf}
                 onClick={handleExportPdf}
-                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
+                title={`Download Dark-Theme Executive PDF Report for ${page.city_name}`}
+                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-50 whitespace-nowrap"
               >
-                <FileText className="h-3.5 w-3.5" />
-                <span>PDF</span>
+                <FileDown
+                  className={`h-3.5 w-3.5 text-primary-light ${exportingPdf ? "animate-pulse" : ""}`}
+                />
+                <span>{exportingPdf ? "PDF..." : "PDF"}</span>
               </button>
             </div>
 
@@ -454,28 +449,44 @@ function PageReportInner() {
         }
       />
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {/* KPI Cards (All-Format Views & Real Monthly Execution) */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard
-          label="Completion Rate"
-          value={formatPct(metrics.completionPct)}
-          subtext={`${metrics.daysComplete}/${metrics.countableDays} countable days (${metrics.daysIncomplete} incomplete excl.)`}
-          tone="accent"
+          label="Monthly Execution"
+          value={formatPct(monthlyExecPct)}
+          badge={`${metrics.daysComplete}/${metrics.countableDays} met`}
+          subtext={`${metrics.daysPartial} partial · ${metrics.daysMissed} missed${metrics.daysIncomplete > 0 ? ` · ${metrics.daysIncomplete} excl.` : ""}`}
+          tone={
+            (monthlyExecPct ?? 0) >= 80
+              ? "success"
+              : (monthlyExecPct ?? 0) > 0
+                ? "warning"
+                : "default"
+          }
         />
         <MetricCard
           label="Total Stories"
           value={formatNumber(metrics.totalStories)}
-          subtext={`Min ${metrics.storyMin}/day`}
+          subtext={`Daily target ${metrics.storyMin} Stories/day`}
+          tone="warning"
         />
         <MetricCard
-          label="Total Reels"
-          value={formatNumber(metrics.totalReels)}
-          subtext={`Min ${metrics.reelMin}/day`}
+          label="Content Published"
+          value={`${formatNumber(totalPublishedAll)} items`}
+          badge={`${totalReelsAll} Reels`}
+          subtext={`${totalCarousels} Carousels · ${totalSinglePosts} Photo Posts`}
+          tone="default"
         />
         <MetricCard
-          label="Monthly Reel Views"
+          label="Monthly Views (All)"
           value={formatCompact(metrics.cycleReelViews)}
-          subtext={`All ${formatNumber(metrics.totalReels)} reels published in ${cycle.label} · ${formatCompact(metrics.avgViewsPerReel)}/reel`}
+          badge={
+            metrics.avgViewsPerReel !== null &&
+            metrics.avgViewsPerReel !== undefined
+              ? `${formatCompact(metrics.avgViewsPerReel)}/item`
+              : undefined
+          }
+          subtext={`Reels ${formatCompact(metrics.cycleReelOnlyViews ?? metrics.cycleReelViews)} · Feed ${formatCompact((metrics.cycleCarouselViews ?? 0) + (metrics.cycleSinglePostViews ?? 0))}`}
           tone="accent"
         />
       </div>
@@ -504,16 +515,26 @@ function PageReportInner() {
 
       {/* Calendar + Month-over-Month Comparison */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="card-surface p-4 space-y-4">
+        <div className="card-surface p-4 space-y-3">
           <div>
             <h2 className="text-[13px] font-semibold text-fg">
               Daily Compliance Calendar ({cycle.label})
             </h2>
             <p className="text-xs text-fg-muted">
-              Green = complete, amber = partial, red = missed, grey = incomplete
+              Green = complete · Amber = partial · Red = missed · Hover any day for full counts
             </p>
           </div>
-          <div className="grid grid-cols-7 gap-2">
+          <div className="grid grid-cols-7 gap-1.5 text-center text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+            {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((wd) => (
+              <div key={wd} className="py-0.5">
+                {wd}
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-7 gap-1.5">
+            {Array.from({ length: firstDateWeekday }, (_, idx) => (
+              <div key={`pad-${idx}`} aria-hidden="true" />
+            ))}
             {data.calendarDates.map((dk) => {
               const rec = recordMap.get(dk);
               return (
@@ -521,19 +542,19 @@ function PageReportInner() {
                   key={dk}
                   title={
                     rec
-                      ? `${dk}: ${rec.status} (${rec.stories_count}/${rec.story_min} Stories, ${rec.reels_count}/${rec.reel_min} Reels)`
-                      : `${dk}: No locked record`
+                      ? `${dk}: ${rec.status.toUpperCase()} (${rec.stories_count}/${rec.story_min} Stories, ${rec.reels_count}/${rec.reel_min} Reels)`
+                      : `${dk}: No tracked record`
                   }
-                  className={`flex flex-col items-center justify-center rounded-lg py-2 text-xs font-semibold tabular-nums transition-colors duration-150 ${
+                  className={`flex min-w-0 flex-col items-center justify-center overflow-hidden rounded-lg px-1 py-2 text-xs font-semibold tabular-nums transition-colors duration-150 ${
                     rec
                       ? CELL_COLORS[rec.status]
                       : "border border-border bg-surface-2-dim text-fg-faint"
                   }`}
                 >
-                  <span>{dk.slice(8)}</span>
+                  <span className="leading-none">{dk.slice(8)}</span>
                   {rec && (
-                    <span className="mt-0.5 text-[8.5px] font-normal leading-tight opacity-90">
-                      {rec.stories_count} Stories · {rec.reels_count} Reels
+                    <span className="mt-1 truncate text-[9.5px] font-medium leading-none opacity-90">
+                      {rec.stories_count}S·{rec.reels_count}R
                     </span>
                   )}
                 </div>
@@ -555,20 +576,42 @@ function PageReportInner() {
           <div className="divide-y divide-border text-[13px]">
             {[
               {
-                label: "Completion Rate",
-                curr: formatPct(metrics.completionPct),
-                prev: formatPct(previousMetrics.completionPct),
-                cNum: metrics.completionPct,
-                pNum: previousMetrics.completionPct,
-                suffix: "%",
+                label: "Total Views (All Formats)",
+                curr: formatCompact(metrics.cycleReelViews),
+                prev: formatCompact(previousMetrics.cycleReelViews),
+                cNum: metrics.cycleReelViews,
+                pNum: previousMetrics.cycleReelViews,
               },
               {
-                label: "Days Complete",
-                curr: String(metrics.daysComplete),
-                prev: String(previousMetrics.daysComplete),
-                cNum: metrics.daysComplete,
-                pNum: previousMetrics.daysComplete,
-                suffix: "d",
+                label: "Reels Views",
+                curr: formatCompact(metrics.cycleReelOnlyViews ?? metrics.cycleReelViews),
+                prev: formatCompact(previousMetrics.cycleReelOnlyViews ?? previousMetrics.cycleReelViews),
+                cNum: metrics.cycleReelOnlyViews ?? metrics.cycleReelViews,
+                pNum: previousMetrics.cycleReelOnlyViews ?? previousMetrics.cycleReelViews,
+              },
+              {
+                label: "Carousels & Photo Posts Views",
+                curr: formatCompact(
+                  (metrics.cycleCarouselViews ?? 0) +
+                    (metrics.cycleSinglePostViews ?? 0)
+                ),
+                prev: formatCompact(
+                  (previousMetrics.cycleCarouselViews ?? 0) +
+                    (previousMetrics.cycleSinglePostViews ?? 0)
+                ),
+                cNum:
+                  (metrics.cycleCarouselViews ?? 0) +
+                  (metrics.cycleSinglePostViews ?? 0),
+                pNum:
+                  (previousMetrics.cycleCarouselViews ?? 0) +
+                  (previousMetrics.cycleSinglePostViews ?? 0),
+              },
+              {
+                label: "Total Published (R / C / P)",
+                curr: formatNumber(totalPublishedAll),
+                prev: formatNumber(prevPublishedAll),
+                cNum: totalPublishedAll,
+                pNum: prevPublishedAll,
               },
               {
                 label: "Total Stories",
@@ -578,25 +621,12 @@ function PageReportInner() {
                 pNum: previousMetrics.totalStories,
               },
               {
-                label: "Total Reels",
-                curr: formatNumber(metrics.totalReels),
-                prev: formatNumber(previousMetrics.totalReels),
-                cNum: metrics.totalReels,
-                pNum: previousMetrics.totalReels,
-              },
-              {
-                label: "Headline Reel Views",
-                curr: formatCompact(metrics.cycleReelViews),
-                prev: formatCompact(previousMetrics.cycleReelViews),
-                cNum: metrics.cycleReelViews,
-                pNum: previousMetrics.cycleReelViews,
-              },
-              {
-                label: "Views Gained (Snapshots)",
-                curr: formatCompact(metrics.cycleViewsGained),
-                prev: formatCompact(previousMetrics.cycleViewsGained),
-                cNum: metrics.cycleViewsGained,
-                pNum: previousMetrics.cycleViewsGained,
+                label: "Days Target Met",
+                curr: `${metrics.daysComplete}/${metrics.countableDays}`,
+                prev: `${previousMetrics.daysComplete}/${previousMetrics.countableDays}`,
+                cNum: metrics.daysComplete,
+                pNum: previousMetrics.daysComplete,
+                suffix: "d",
               },
             ].map((item) => (
               <div

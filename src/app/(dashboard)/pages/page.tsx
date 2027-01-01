@@ -15,6 +15,7 @@ import {
   Download,
   ExternalLink,
   FileBarChart2,
+  FileDown,
   Film,
   Filter,
   Images,
@@ -36,7 +37,9 @@ import {
   type DayReelLinkItem,
 } from "@/components/ui/ReelLinkPills";
 import { EmptyState, PageSkeleton } from "@/components/ui/Skeleton";
-import { emitToast } from "@/components/ui/ToastProvider";
+import { copyTextToClipboard } from "@/lib/export/clipboard";
+import { downloadCsv } from "@/lib/export/csv";
+import { exportWeeklyFleetPdf } from "@/lib/pdf/executive-pdf";
 import { PageStatusChip } from "@/components/ui/StatusChip";
 import {
   fetchJsonCached,
@@ -218,6 +221,7 @@ export default function WeeklyTrackingPage() {
 
   const [viewMode, setViewMode] = useState<"matrix" | "grid">("matrix");
   const [copiedBehind, setCopiedBehind] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   // Auto-select Mobile-First Cards view on narrow screens (< 768px) for 10:30 PM phone checks
   useEffect(() => {
@@ -601,11 +605,12 @@ export default function WeeklyTrackingPage() {
 
   const handleExportCsv = () => {
     const headers = [
-      "Page",
+      "City Page",
       "Handle",
-      "Owner",
-      ...last7Dates.map((d) => `${d} (Work %)`),
-      "7-Day Compliance %",
+      "Handler",
+      ...last7Dates.map((d) => `${d} (Exec %)`),
+      "7-Day Execution %",
+      "7-Day Strict Target %",
       "WoW Delta %",
       "7-Day Stories",
       "7-Day Reels",
@@ -613,52 +618,103 @@ export default function WeeklyTrackingPage() {
       `Monthly Views (${cycleLabel})`,
     ];
 
-    const rows = filtered.map((p) => [
-      p.city_name,
-      p.username ? `@${p.username}` : "",
-      p.owner_label,
-      ...(p.last7Days ?? []).map((d) =>
-        d.work_pct !== null
-          ? `${d.work_pct}% (${d.stories_count} Stories / ${d.reels_count} Reels${(d.posts_count ?? 0) > 0 ? ` / ${formatPostsCarouselsSummary(d.carousels_count ?? 0, d.single_posts_count ?? 0)}` : ""})`
-          : "Incomplete"
-      ),
-      p.last7Summary?.completionPct !== null &&
-      p.last7Summary?.completionPct !== undefined
-        ? `${p.last7Summary.completionPct}%`
-        : "",
-      p.last7Summary?.wowDeltaPct !== null &&
-      p.last7Summary?.wowDeltaPct !== undefined
-        ? `${p.last7Summary.wowDeltaPct >= 0 ? "+" : ""}${p.last7Summary.wowDeltaPct}%`
-        : "",
-      String(p.last7Summary?.totalStories ?? 0),
-      String(p.last7Summary?.totalReels ?? 0),
-      String(p.last7Summary?.totalPosts ?? 0),
-      p.cycle?.cycleReelViews !== null && p.cycle?.cycleReelViews !== undefined
-        ? String(p.cycle.cycleReelViews)
-        : "",
-    ]);
+    const rows = filtered.map((p) => {
+      const workPct = p.last7Summary?.avgWorkPct ?? p.last7Summary?.completionPct;
+      return [
+        p.city_name,
+        p.username ? `@${p.username}` : "",
+        p.owner_label,
+        ...(p.last7Days ?? []).map((d) =>
+          d.work_pct !== null
+            ? `${d.work_pct}% (${d.stories_count}S / ${d.reels_count}R${(d.posts_count ?? 0) > 0 ? ` / +${d.posts_count}` : ""})`
+            : "Pending"
+        ),
+        workPct !== null && workPct !== undefined ? `${workPct}%` : "",
+        p.last7Summary?.completionPct !== null &&
+        p.last7Summary?.completionPct !== undefined
+          ? `${p.last7Summary.completionPct}%`
+          : "",
+        p.last7Summary?.wowDeltaPct !== null &&
+        p.last7Summary?.wowDeltaPct !== undefined
+          ? `${p.last7Summary.wowDeltaPct >= 0 ? "+" : ""}${p.last7Summary.wowDeltaPct}%`
+          : "",
+        p.last7Summary?.totalStories ?? 0,
+        p.last7Summary?.totalReels ?? 0,
+        p.last7Summary?.totalPosts ?? 0,
+        p.cycle?.cycleReelViews ?? "",
+      ];
+    });
 
-    const csv = [headers, ...rows]
-      .map((line) =>
-        line.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")
-      )
-      .join("\n");
+    const summaryRow = [
+      `Fleet Total (${filtered.length} pages)`,
+      "",
+      "",
+      ...last7Dates.map((dk) => {
+        const dayStat = fleet7d.perDay.find((x) => x.date === dk);
+        return dayStat && dayStat.workTarget > 0
+          ? `${Math.round((dayStat.workDone / dayStat.workTarget) * 100)}%`
+          : "—";
+      }),
+      fleet7d.workRate7d !== null ? `${fleet7d.workRate7d}%` : "",
+      fleet7d.rate7d !== null ? `${fleet7d.rate7d}%` : "",
+      fleet7d.wowDelta !== null
+        ? `${fleet7d.wowDelta >= 0 ? "+" : ""}${fleet7d.wowDelta}%`
+        : "",
+      fleet7d.stories,
+      fleet7d.reels,
+      fleet7d.posts,
+      fleet7d.monthlyViews ?? "",
+    ];
 
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `clubx-tracker-weekly-${last7Dates[0] || "week"}-to-${endDate || todayKey}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv({
+      filename: `clubx-tracker-weekly-${last7Dates[0] || "week"}-to-${endDate || todayKey}.csv`,
+      headers,
+      rows,
+      summaryRow,
+      toastMessage: `Exported Weekly Tracking CSV (${last7Dates[0] || "7d"} to ${endDate || todayKey})`,
+    });
+  };
+
+  const handleExportWeeklyPdf = async () => {
+    setExportingPdf(true);
+    await exportWeeklyFleetPdf({
+      startDateKey: last7Dates[0] || "",
+      endDateKey: endDate || todayKey,
+      cycleLabel,
+      last7Dates,
+      fleetWorkPct: fleet7d.workRate7d ?? fleet7d.rate7d,
+      totalStories: fleet7d.stories,
+      totalReels: fleet7d.reels,
+      totalPosts: fleet7d.posts,
+      monthlyViews: fleet7d.monthlyViews,
+      rows: filtered.map((p) => ({
+        cityName: p.city_name,
+        username: p.username,
+        ownerLabel: p.owner_label,
+        days: (p.last7Days ?? []).map((d) => ({
+          date: d.date,
+          storiesCount: d.stories_count,
+          reelsCount: d.reels_count,
+          postsCount: d.posts_count ?? 0,
+          workPct: d.work_pct,
+          status: d.status,
+        })),
+        weeklyWorkPct:
+          p.last7Summary?.avgWorkPct ?? p.last7Summary?.completionPct ?? null,
+        totalStories: p.last7Summary?.totalStories ?? 0,
+        totalReels: p.last7Summary?.totalReels ?? 0,
+        monthlyViews: p.cycle?.cycleReelViews ?? null,
+      })),
+    });
+    setExportingPdf(false);
   };
 
   const weeklyBehindCount = filtered.filter(
     (p) =>
       (p.last7Summary?.daysMissed ?? 0) > 0 ||
-      (p.last7Summary?.completionPct !== null &&
-        p.last7Summary?.completionPct !== undefined &&
-        p.last7Summary.completionPct < 80)
+      ((p.last7Summary?.avgWorkPct ?? p.last7Summary?.completionPct) !== null &&
+        (p.last7Summary?.avgWorkPct ?? p.last7Summary?.completionPct) !== undefined &&
+        (p.last7Summary?.avgWorkPct ?? p.last7Summary?.completionPct ?? 100) < 80)
   ).length;
 
   const handleCopyWeeklyBehind = async () => {
@@ -666,25 +722,28 @@ export default function WeeklyTrackingPage() {
       startDateKey: last7Dates[0] || "",
       endDateKey: endDate || todayKey,
       fleetRatePct: fleet7d.rate7d,
+      fleetWorkPct: fleet7d.workRate7d,
       rows: filtered.map((p) => ({
         city_name: p.city_name,
         username: p.username,
         owner_label: p.owner_label,
         completion_pct: p.last7Summary?.completionPct ?? null,
+        work_pct: p.last7Summary?.avgWorkPct ?? null,
         days_complete: p.last7Summary?.daysComplete ?? 0,
         countable_days: p.last7Summary?.countableDays ?? 0,
         days_missed: p.last7Summary?.daysMissed ?? 0,
         total_stories: p.last7Summary?.totalStories ?? 0,
         total_reels: p.last7Summary?.totalReels ?? 0,
+        total_posts: p.last7Summary?.totalPosts ?? 0,
       })),
     });
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(
+      text,
+      "Weekly Behind report copied to clipboard"
+    );
+    if (ok) {
       setCopiedBehind(true);
-      emitToast("Weekly Behind report copied to clipboard", "success");
       setTimeout(() => setCopiedBehind(false), 2200);
-    } catch {
-      emitToast("Could not access clipboard", "error");
     }
   };
 
@@ -804,30 +863,44 @@ export default function WeeklyTrackingPage() {
               </button>
             </div>
 
-            {/* 3. Unified Utility + Export Controls (exact h-8) */}
-            <button
-              type="button"
-              onClick={handleCopyWeeklyBehind}
-              title="Copy WhatsApp / Slack follow-up list for pages below 80% or with missed days"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-surface-2 px-2.5 text-xs font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
-            >
-              {copiedBehind ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-success" />
-                  <span className="text-success">Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5 text-primary-light" />
-                  <span>Copy Behind</span>
-                  {weeklyBehindCount > 0 && (
-                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded bg-warning-soft px-1 text-[10px] font-bold tabular-nums text-warning">
-                      {weeklyBehindCount}
-                    </span>
-                  )}
-                </>
-              )}
-            </button>
+            {/* 3. Unified Utility + Export Controls (Copy Behind | PDF — exact h-8) */}
+            <div className="inline-flex h-8 items-center divide-x divide-border overflow-hidden rounded-lg border border-border-strong bg-surface-2 text-xs">
+              <button
+                type="button"
+                onClick={handleCopyWeeklyBehind}
+                title="Copy WhatsApp / Slack follow-up list for pages below 80% or with missed days"
+                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg whitespace-nowrap"
+              >
+                {copiedBehind ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-success" />
+                    <span className="text-success">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-primary-light" />
+                    <span>Copy Behind</span>
+                    {weeklyBehindCount > 0 && (
+                      <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded bg-warning-soft px-1 text-[10px] font-bold tabular-nums text-warning">
+                        {weeklyBehindCount}
+                      </span>
+                    )}
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={handleExportWeeklyPdf}
+                title="Download Dark-Theme Landscape Weekly Matrix PDF"
+                className="inline-flex h-full items-center gap-1.5 px-2.5 font-semibold text-fg-muted transition-colors duration-150 hover:bg-surface-3 hover:text-fg disabled:opacity-50 whitespace-nowrap"
+              >
+                <FileDown
+                  className={`h-3.5 w-3.5 text-primary-light ${exportingPdf ? "animate-pulse" : ""}`}
+                />
+                <span>{exportingPdf ? "PDF..." : "PDF"}</span>
+              </button>
+            </div>
 
             <button
               type="button"

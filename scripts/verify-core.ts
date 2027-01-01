@@ -35,8 +35,10 @@ import {
 } from "../src/lib/metrics/media";
 import {
   buildDailyBehindReport,
+  buildMonthlyFleetReport,
   buildWeeklyBehindReport,
 } from "../src/lib/format-report";
+import { buildCsvString } from "../src/lib/export/csv";
 import {
   buildCumulativeMonthlyViewsSeries,
   computeMonthlyReelViews,
@@ -829,6 +831,49 @@ assert.equal(mixResult.avgViewsPerReelOnly, 300, "True Reel-only avg (300) NOT d
 assert.equal(mixResult.avgViewsPerCarousel, 45_000, "Exact Carousel avg");
 assert.equal(mixResult.avgViewsPerSinglePost, 800, "Exact Photo Post avg");
 assert.equal(mixResult.avgViewsPerReel, 11_600, "All-format item avg = 46,400 / 4");
+
+// 22. Unified Excel-Safe CSV builder (UTF-8 BOM, CRLF, quote escaping, summary row) & Spaced Monthly Fleet Copy Report
+const sampleCsv = buildCsvString({
+  headers: ["City", "Views", "Note"],
+  rows: [
+    ["ClubX Pune", 36962, 'Top "Viral"\nReel'],
+    ["ClubX Mumbai", 57810, null],
+  ],
+  summaryRow: ["Fleet Total", 94772, "2 pages"],
+});
+assert.ok(sampleCsv.startsWith("\uFEFF"), "CSV must start with UTF-8 BOM for Windows Excel");
+assert.ok(sampleCsv.includes("\r\n"), "CSV must use CRLF line endings");
+assert.ok(sampleCsv.includes('"Top ""Viral"" Reel"'), "CSV must escape quotes and flatten newlines");
+assert.ok(sampleCsv.includes('"Fleet Total","94772","2 pages"'), "CSV must append aligned summary row");
+
+const fleetCopy = buildMonthlyFleetReport({
+  cycleLabel: "Dec 2026",
+  totalViews: 519000,
+  reelOnlyViews: 454900,
+  carouselViews: 55800,
+  singlePostViews: 8300,
+  totalPublished: 247,
+  totalFollowers: 355,
+  fleetWorkPct: 18.4,
+  rows: [
+    {
+      cityName: "Bengaluru",
+      username: "clubx.bengaluru",
+      ownerLabel: "Vedika",
+      totalViews: 241386,
+      reelsUploaded: 55,
+      carouselsUploaded: 2,
+      singlePostsUploaded: 0,
+      followersEnd: 88,
+      followersGained: 12,
+      storiesShared: 14,
+      workRatePct: 22.5,
+      completionPct: 0,
+    },
+  ],
+});
+assert.ok(fleetCopy.includes("ClubX Tracker — Monthly Fleet Report (Dec 2026)"));
+assert.ok(fleetCopy.includes("\n\n1. *Bengaluru*"), "City cards must have clean blank-line separation");
 
 verifyMemoryCache().then(() => {
   console.log("ALL CORE ASSERTIONS PASSED (crypto, scrypt passwords, secret redaction, status/incomplete rules, grace window, IST 10:00-10:30 PM auto-refresh & 10:30 PM hard deadline rejection, monthly views across Reels/Carousels/Posts, cumulative curve, tiered round-robin sync, daily/monthly buckets, frozen month-end snapshots, late viral growth, hybrid daily_live sync, full content labels, behind report formatters, Company Board level tiers, SQL migrations + RLS + Render blueprint checks, server TTL/singleflight cache, unified daily resolver, NULL preservation).");
