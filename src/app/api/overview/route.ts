@@ -30,10 +30,14 @@ import {
   toDateKeyInTimezone,
 } from "@/lib/metrics/timezone";
 
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await requireApiSession();
   if (!auth.ok) return auth.response;
   ensureDeadlineSchedulerStarted();
+
+  const url = new URL(request.url);
+  const yearParam = Number(url.searchParams.get("year"));
+  const monthParam = Number(url.searchParams.get("month"));
 
   const [
     config,
@@ -57,11 +61,30 @@ export async function GET() {
 
   const now = new Date();
   const todayKey = toDateKeyInTimezone(now, config.timezone);
-  const cycle = getActiveCycleWindow(
+  const activeCycle = getActiveCycleWindow(
     config.month_start_day,
     config.timezone,
     now
   );
+  const hasExplicitMonth =
+    Number.isInteger(yearParam) &&
+    yearParam >= 2020 &&
+    yearParam <= 2100 &&
+    Number.isInteger(monthParam) &&
+    monthParam >= 1 &&
+    monthParam <= 12;
+
+  const cycle = hasExplicitMonth
+    ? getCycleWindowForMonth(
+        yearParam,
+        monthParam,
+        config.month_start_day,
+        config.timezone,
+        now
+      )
+    : activeCycle;
+  const isCurrentCycle =
+    cycle.year === activeCycle.year && cycle.month === activeCycle.month;
 
   const prevMonth = cycle.month === 1 ? 12 : cycle.month - 1;
   const prevYear = cycle.month === 1 ? cycle.year - 1 : cycle.year;
@@ -78,6 +101,8 @@ export async function GET() {
     start30KeyForResolve < cycle.startDateKey
       ? start30KeyForResolve
       : cycle.startDateKey;
+  const resolveEndKey =
+    cycle.endDateKey > todayKey ? cycle.endDateKey : todayKey;
   const effectiveDailyRecords = resolveEffectiveDailyRecords({
     pages,
     dailyRecords,
@@ -85,7 +110,7 @@ export async function GET() {
     media: reels,
     snapshots,
     startDateKey: resolveStartKey,
-    endDateKey: cycle.endDateKey,
+    endDateKey: resolveEndKey,
     todayKey,
     timeZone: config.timezone,
     dailyCutoffHour: config.daily_cutoff_hour,
@@ -644,12 +669,17 @@ export async function GET() {
     isAdmin: auth.user.role === "admin",
     cycle: {
       label: cycle.label,
+      year: cycle.year,
+      month: cycle.month,
       startDateKey: cycle.startDateKey,
       endDateKey: cycle.endDateKey,
       elapsedDays: cycle.elapsedDays,
       totalDays: cycle.totalDays,
+      isCurrentCycle,
     },
     previousCycleLabel: prevCycle.label,
+    previousCycleYear: prevYear,
+    previousCycleMonth: prevMonth,
     summary: {
       totalPages: pages.length,
       pagesCompleteToday,

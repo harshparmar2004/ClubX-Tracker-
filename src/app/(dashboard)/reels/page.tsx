@@ -34,6 +34,7 @@ import {
   getCachedJson,
 } from "@/lib/cache/client-cache";
 import type { ContentKind } from "@/lib/db/types";
+import { downloadCsv } from "@/lib/export/csv";
 import {
   extractReelShortCode,
   formatCompact,
@@ -432,18 +433,26 @@ export default function ReelAnalyticsPage() {
       r.likes ?? "",
       r.saved ?? "",
     ]);
-    const csv = [headers, ...lines]
-      .map((row) =>
-        row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")
-      )
-      .join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `clubx-tracker-content-${pageTag}-${scopeTag}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const summaryRow = [
+      "Total",
+      `${explorerReels.length} items`,
+      "—",
+      selectedPage ? selectedPage.city_name : "All Pages",
+      "",
+      "",
+      "",
+      explorerStats.views ?? "",
+      explorerReels.reduce((s, r) => s + (r.reach ?? 0), 0),
+      explorerReels.reduce((s, r) => s + (r.likes ?? 0), 0),
+      explorerReels.reduce((s, r) => s + (r.saved ?? 0), 0),
+    ];
+    downloadCsv({
+      filename: `clubx-tracker-content-${pageTag}-${scopeTag}.csv`,
+      headers,
+      rows: lines,
+      summaryRow,
+      toastMessage: `Exported Content History CSV (${explorerReels.length} items)`,
+    });
   };
 
   if (!data || !topMonthlyKpis) return <PageSkeleton />;

@@ -48,6 +48,7 @@ import type {
   Profile,
 } from "@/lib/db/types";
 import { fetchJsonCached, invalidateClientCache } from "@/lib/cache/client-cache";
+import { copyTextToClipboard } from "@/lib/export/clipboard";
 import { formatDateShort, formatRelativeTime } from "@/lib/format";
 import type { AccountPermissionsReport } from "@/lib/instagram/types";
 import { formatHourLabel12h } from "@/lib/metrics/timezone";
@@ -335,10 +336,15 @@ function SettingsContent() {
     setRevealedSecret(data.meta_app_secret || "");
   };
 
-  const handleCopyRedirect = () => {
-    navigator.clipboard.writeText(redirectUri);
-    setCopiedRedirect(true);
-    setTimeout(() => setCopiedRedirect(false), 2000);
+  const handleCopyRedirect = async () => {
+    const ok = await copyTextToClipboard(
+      redirectUri,
+      "Copied OAuth Redirect URI"
+    );
+    if (ok) {
+      setCopiedRedirect(true);
+      setTimeout(() => setCopiedRedirect(false), 2000);
+    }
   };
 
   // --- Account Actions ---
@@ -673,11 +679,13 @@ function SettingsContent() {
   };
 
   const handleCopyAdminEmail = async (email: string) => {
-    await navigator.clipboard.writeText(email);
-    setCopiedAdminEmail(email);
-    setTimeout(() => {
-      setCopiedAdminEmail((cur) => (cur === email ? null : cur));
-    }, 1800);
+    const ok = await copyTextToClipboard(email, `Copied ${email}`);
+    if (ok) {
+      setCopiedAdminEmail(email);
+      setTimeout(() => {
+        setCopiedAdminEmail((cur) => (cur === email ? null : cur));
+      }, 1800);
+    }
   };
 
   if (loading || !config) return <PageSkeleton />;

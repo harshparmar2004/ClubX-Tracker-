@@ -28,6 +28,7 @@ import {
   invalidateClientCache,
 } from "@/lib/cache/client-cache";
 import type { AlertType } from "@/lib/db/types";
+import { downloadCsv } from "@/lib/export/csv";
 import { formatDateShort, formatRelativeTime } from "@/lib/format";
 
 interface AlertRow {
@@ -401,34 +402,23 @@ export default function AlertsPage() {
       "Status",
       "Resolved At",
     ];
-    const escape = (v: string) => `"${v.replace(/"/g, '""')}"`;
-    const csvLines = [
-      headers.join(","),
-      ...filteredRows.map((r) =>
-        [
-          r.city_name,
-          r.username ? `@${r.username}` : "",
-          r.owner_label || "",
-          TYPE_META[r.type].label,
-          TYPE_META[r.type].severity,
-          cleanAlertDetails(r),
-          r.created_at,
-          r.resolved_at ? "Resolved" : "Open",
-          r.resolved_at ?? "",
-        ]
-          .map(escape)
-          .join(",")
-      ),
-    ];
-    const blob = new Blob([csvLines.join("\n")], {
-      type: "text/csv;charset=utf-8;",
+    const rows = filteredRows.map((r) => [
+      r.city_name,
+      r.username ? `@${r.username}` : "",
+      r.owner_label || "",
+      TYPE_META[r.type].label,
+      TYPE_META[r.type].severity,
+      cleanAlertDetails(r),
+      r.created_at,
+      r.resolved_at ? "Resolved" : "Open",
+      r.resolved_at ?? "",
+    ]);
+    downloadCsv({
+      filename: `clubx-tracker-alerts-${statusFilter}.csv`,
+      headers,
+      rows,
+      toastMessage: `Exported Alerts CSV (${rows.length} rows)`,
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `clubx-tracker-alerts-${statusFilter}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
   };
 
   if (!alerts) return <PageSkeleton />;

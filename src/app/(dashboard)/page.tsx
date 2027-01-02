@@ -49,12 +49,17 @@ interface OverviewData {
   isAdmin: boolean;
   cycle: {
     label: string;
+    year?: number;
+    month?: number;
     startDateKey: string;
     endDateKey: string;
     elapsedDays: number;
     totalDays: number;
+    isCurrentCycle?: boolean;
   };
   previousCycleLabel: string;
+  previousCycleYear?: number;
+  previousCycleMonth?: number;
   summary: {
     totalPages: number;
     pagesCompleteToday: number;
@@ -274,9 +279,33 @@ function CircularRing({
   );
 }
 
+const OVERVIEW_MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
 export default function OverviewPage() {
+  const now = new Date();
+  const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
+  const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1);
+  const isDefaultCurrent =
+    selectedYear === now.getFullYear() && selectedMonth === now.getMonth() + 1;
+  const apiUrl = isDefaultCurrent
+    ? "/api/overview"
+    : `/api/overview?year=${selectedYear}&month=${selectedMonth}`;
+
   const [data, setData] = useState<OverviewData | null>(() =>
-    getCachedJson<OverviewData>("/api/overview")
+    getCachedJson<OverviewData>(apiUrl)
   );
   const [error, setError] = useState<string | null>(null);
   const [trendMetric, setTrendMetric] = useState<TrendMetric>("monthlyViews");
@@ -287,21 +316,26 @@ export default function OverviewPage() {
   const [syncingAll, setSyncingAll] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const load = useCallback(async (force = false) => {
-    try {
-      const json = await fetchJsonCached<OverviewData>("/api/overview", {
-        force,
-        staleMs: 25_000,
-      });
-      setData(json);
-    } catch (e) {
-      if (e instanceof Error && e.message.includes("401")) {
-        window.location.href = "/login";
-        return;
+  const load = useCallback(
+    async (force = false) => {
+      try {
+        const cached = getCachedJson<OverviewData>(apiUrl);
+        if (cached && !force) setData(cached);
+        const json = await fetchJsonCached<OverviewData>(apiUrl, {
+          force,
+          staleMs: 25_000,
+        });
+        setData(json);
+      } catch (e) {
+        if (e instanceof Error && e.message.includes("401")) {
+          window.location.href = "/login";
+          return;
+        }
+        setError(e instanceof Error ? e.message : "Failed to load");
       }
-      setError(e instanceof Error ? e.message : "Failed to load");
-    }
-  }, []);
+    },
+    [apiUrl]
+  );
 
   useEffect(() => {
     load(false);
@@ -581,12 +615,39 @@ export default function OverviewPage() {
         }
         actions={
           <>
+            <div className="inline-flex h-8 items-center rounded-lg border border-border-strong bg-surface-2 px-1 text-xs">
+              <select
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                aria-label="Overview month"
+                className="h-7 cursor-pointer rounded-md bg-transparent px-1.5 text-xs font-semibold text-fg hover:bg-surface-3 focus:outline-none"
+              >
+                {OVERVIEW_MONTHS.map((m, idx) => (
+                  <option key={m} value={idx + 1}>
+                    {m.slice(0, 3)}
+                  </option>
+                ))}
+              </select>
+              <span aria-hidden="true" className="h-4 w-px bg-border" />
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                aria-label="Overview year"
+                className="h-7 cursor-pointer rounded-md bg-transparent px-1.5 text-xs font-semibold tabular-nums text-fg hover:bg-surface-3 focus:outline-none"
+              >
+                {[now.getFullYear() - 1, now.getFullYear()].map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </div>
             {data.isAdmin && (
               <button
                 type="button"
                 disabled={syncingAll}
                 onClick={handleSyncAll}
-                className="btn-secondary-dark inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                className="btn-secondary-dark inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${syncingAll ? "animate-spin text-primary" : "text-fg-muted"}`}
@@ -596,20 +657,43 @@ export default function OverviewPage() {
             )}
             <Link
               href="/daily-tracker"
-              className="btn-secondary-dark inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              className="btn-secondary-dark inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium"
             >
               Daily Tracker
               <ArrowUpRight className="h-3 w-3 text-fg-subtle" />
             </Link>
             <Link
               href="/monthly-views"
-              className="btn-primary-gradient inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+              className="btn-primary-gradient inline-flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-semibold"
             >
               Monthly Views
             </Link>
           </>
         }
       />
+
+      {cycle.isCurrentCycle !== false &&
+        summary.totalReelsMonth === 0 &&
+        (summary.monthlyReelViews === null || summary.monthlyReelViews === 0) &&
+        data.previousCycleYear &&
+        data.previousCycleMonth && (
+          <div className="glow-border glow-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary-border bg-primary-soft px-3.5 py-2 text-xs text-fg">
+            <span>
+              New month started (<strong className="font-semibold">{cycle.label}</strong>) — no reels published yet today.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedYear(data.previousCycleYear!);
+                setSelectedMonth(data.previousCycleMonth!);
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-primary-border bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary-light transition-colors hover:bg-surface-3 hover:text-fg"
+            >
+              View {data.previousCycleLabel} Data
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
+          </div>
+        )}
 
       {notice && (
         <div className="glow-border glow-2 flex items-center justify-between rounded-lg border border-primary-border bg-primary-soft px-3.5 py-2 text-xs text-fg">

@@ -50,6 +50,7 @@ import {
   getCachedJson,
 } from "@/lib/cache/client-cache";
 import type { DailyStatus, PageStatus } from "@/lib/db/types";
+import { downloadCsv } from "@/lib/export/csv";
 import {
   extractReelShortCode,
   formatCompact,
@@ -633,29 +634,29 @@ export default function ComparePagesPage() {
     const isPerson = entityMode === "person";
     const headers = [
       "Rank",
-      isPerson ? "Person" : "Page",
+      isPerson ? "Person" : "City Page",
       isPerson ? "Pages Managed" : "Handler",
       "Score",
       "Compliance %",
-      "Work %",
+      "Execution %",
       "Stories",
       "Stories Target",
       "Reels",
       "Reels Target",
-      "Posts",
+      "Carousels & Posts",
       "Missed Days",
-      "Views",
-      "Avg Views / Reel",
+      "Total Views (All Formats)",
+      "Avg Views / Item",
       "Reach",
-      "Followers Δ",
+      "Followers Delta",
     ];
     const lines = matrixRows.map((r) => [
       r.ranks.overall,
       r.cityName,
       r.ownerLabel,
       r.compositeScore,
-      r.compliancePct ?? "",
-      r.avgDailyWorkPct ?? "",
+      r.compliancePct !== null ? `${r.compliancePct}%` : "",
+      r.avgDailyWorkPct !== null ? `${r.avgDailyWorkPct}%` : "",
       r.storiesCount,
       r.storiesTarget,
       r.reelsCount,
@@ -667,18 +668,64 @@ export default function ComparePagesPage() {
       r.totalReach ?? "",
       r.followersGained ?? "",
     ]);
-    const csv = [headers, ...lines]
-      .map((row) =>
-        row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")
-      )
-      .join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `clubx-analytics-matrix-${entityMode}-${data.startDateKey}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const totStories = matrixRows.reduce((s, r) => s + r.storiesCount, 0);
+    const totStoriesTarget = matrixRows.reduce((s, r) => s + r.storiesTarget, 0);
+    const totReels = matrixRows.reduce((s, r) => s + r.reelsCount, 0);
+    const totReelsTarget = matrixRows.reduce((s, r) => s + r.reelsTarget, 0);
+    const totPosts = matrixRows.reduce((s, r) => s + r.postsCount, 0);
+    const totViews = matrixRows.reduce((s, r) => s + (r.totalViews ?? 0), 0);
+    const totReach = matrixRows.reduce((s, r) => s + (r.totalReach ?? 0), 0);
+    const totPublished = totReels + totPosts;
+    const avgScore =
+      matrixRows.length > 0
+        ? Math.round(
+            matrixRows.reduce((s, r) => s + r.compositeScore, 0) /
+              matrixRows.length
+          )
+        : 0;
+    const validComp = matrixRows.filter((r) => r.compliancePct !== null);
+    const avgComp =
+      validComp.length > 0
+        ? Math.round(
+            (validComp.reduce((s, r) => s + (r.compliancePct ?? 0), 0) /
+              validComp.length) *
+              10
+          ) / 10
+        : null;
+    const validWork = matrixRows.filter((r) => r.avgDailyWorkPct !== null);
+    const avgWork =
+      validWork.length > 0
+        ? Math.round(
+            validWork.reduce((s, r) => s + (r.avgDailyWorkPct ?? 0), 0) /
+              validWork.length
+          )
+        : null;
+
+    const summaryRow = [
+      "—",
+      `Fleet Total (${matrixRows.length} ${isPerson ? "people" : "pages"})`,
+      "",
+      avgScore,
+      avgComp !== null ? `${avgComp}%` : "",
+      avgWork !== null ? `${avgWork}%` : "",
+      totStories,
+      totStoriesTarget,
+      totReels,
+      totReelsTarget,
+      totPosts,
+      matrixRows.reduce((s, r) => s + r.daysMissed, 0),
+      totViews || "",
+      totPublished > 0 && totViews > 0 ? Math.round(totViews / totPublished) : "",
+      totReach || "",
+      matrixRows.reduce((s, r) => s + (r.followersGained ?? 0), 0),
+    ];
+    downloadCsv({
+      filename: `clubx-analytics-matrix-${entityMode}-${data.startDateKey}.csv`,
+      headers,
+      rows: lines,
+      summaryRow,
+      toastMessage: `Exported Compare Matrix CSV (${data.rangeLabel})`,
+    });
   };
 
   if (loading && !data) return <PageSkeleton />;
